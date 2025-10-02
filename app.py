@@ -82,7 +82,7 @@ def gerar_documento(paragrafos):
 
     footer_paragraph = footer.add_paragraph()
 
-    left_run = footer_paragraph.add_run("GPPR/JFG")
+    left_run = footer_paragraph.add_run("")
     left_run.font.size = Pt(10)
     left_run.font.name = 'Arial'
     left_run.font.color.rgb = RGBColor(150, 150, 150)
@@ -143,3 +143,4 @@ else:
 
 st.markdown("---")
 st.markdown("💡 **Observação:** O rodapé inclui texto à esquerda e número de página automático (campo Word). Se o número não aparecer, pressione 'F9' no Word para atualizar os campos.")
+
