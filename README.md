@@ -1,14 +1,78 @@
 # Guarial
 
-Formatação de texto em Arial 16: https://guarial.streamlit.app/
+Formatação de texto em Arial 16, direto no navegador. Não precisa "acordar" servidor.
 
-Cole um texto e baixe um Word (.docx) com:
+- **Versão web (nova):** `https://jfguatura.github.io/Guarial/` (GitHub Pages, depois de ativar; veja abaixo)
+- Versão Streamlit (antiga, continua funcionando): https://guarial.streamlit.app/
+
+## O que faz
+
+1. **Origem do texto:** cole uma URL de notícia/artigo e clique em *Extrair texto*. O conteúdo principal é extraído com o [Mozilla Readability](https://github.com/mozilla/readability), o mesmo motor que o bot do Telegram usa via `readabilipy`. Também dá para colar ou digitar o texto no editor.
+2. **Revisar e lapidar:** um editor que imita a folha do Word, com negrito, itálico, sublinhado, desfazer/refazer, *Unir linhas quebradas* (para texto copiado de PDF, inclusive palavras hifenizadas), *Remover vazios* e *Localizar e substituir*. O rascunho fica salvo no navegador.
+3. **Exportar:** *Baixar .docx*, *Compartilhar…* (no celular, manda direto para Gmail, WhatsApp, Drive etc.) ou *Enviar por e-mail*.
+
+O .docx sai igual ao do app antigo e do bot:
 - papel A4, margens de 3 cm nas laterais e 2,54 cm em cima e embaixo;
-- Arial 16, justificado, 12 pt antes e depois de cada parágrafo;
-- primeira linha (título) em negrito;
-- número de página no rodapé, à direita;
-- nome do arquivo: `Título - DDMMAAAA.docx` (título limitado a 80 caracteres).
+- Arial 16, justificado, 12 pt antes e depois de cada parágrafo (o estilo padrão do documento também é Arial 16);
+- primeira linha (título) em negrito, e o negrito, itálico e sublinhado aplicados no editor são mantidos;
+- número de página no rodapé, à direita, em cinza;
+- nome do arquivo: `Título - DDMMAAAA.docx` (editável antes de exportar).
 
-Cada linha não vazia vira um parágrafo; linhas em branco são ignoradas.
+## Como funciona (e por que não precisa de Python)
 
-Para rodar localmente: `pip install -r requirements.txt` e `streamlit run app.py`.
+| Parte | Onde roda | Por quê |
+|---|---|---|
+| Editor, extração do artigo (Readability) e geração do .docx ([docx.js](https://github.com/dolanmiu/docx)) | **No seu navegador** (GitHub Pages, site estático) | É tudo JavaScript, sem servidor para "acordar" |
+| Buscar o HTML de outro site | Backend no **Google Apps Script** (`backend/Code.gs`) | O navegador bloqueia ler páginas de outros domínios (CORS) |
+| Enviar o e-mail com o anexo | Backend no **Google Apps Script** | Um site estático não envia e-mail sozinho, e a credencial não pode ficar no código público |
+
+As bibliotecas estão copiadas em `assets/vendor/` (sem CDN). Versões e como atualizar estão em `assets/vendor/VERSOES.txt`.
+
+## Publicar a página (GitHub Pages)
+
+1. No repositório: **Settings → Pages → Build and deployment → Source: Deploy from a branch**.
+2. Branch `main`, pasta `/ (root)` → **Save**.
+3. Em 1 a 2 minutos a página fica em `https://jfguatura.github.io/Guarial/`.
+
+Sem o backend, a página já formata, edita, baixa e compartilha. O backend só é necessário para **extrair de URL** e **enviar por e-mail**.
+
+## Configurar o backend (Google Apps Script), uma vez
+
+1. Acesse https://script.google.com → **Novo projeto** → dê o nome `Guarial backend`.
+2. Apague o conteúdo de `Código.gs` e cole o conteúdo de [`backend/Code.gs`](backend/Code.gs). Salve.
+3. No seletor de funções, escolha **`configurarETestar`** e clique em **▶ Executar**. Autorize o acesso (envio de e-mail e acesso a URLs externas). Isso faz duas coisas:
+   - cria uma `CHAVE_ACESSO` aleatória;
+   - libera o seu próprio e-mail em `DESTINATARIOS_PERMITIDOS`.
+4. Em **⚙️ Configurações do projeto → Propriedades do script**:
+   - copie o valor de `CHAVE_ACESSO`;
+   - se quiser, acrescente outros destinos em `DESTINATARIOS_PERMITIDOS`, separados por vírgula.
+5. **Implantar → Nova implantação → ⚙️ Tipo: App da Web**:
+   - *Executar como:* **Eu**;
+   - *Quem pode acessar:* **Qualquer pessoa** (a proteção é a chave; sem ela o backend recusa tudo);
+   - copie a **URL do app da Web** (termina em `/exec`).
+6. Na página do Guarial, abra **⚙️ Configurações**, cole a URL e a chave, informe o e-mail padrão e clique em **Testar conexão** → **Salvar**.
+
+> Ao alterar o `Code.gs` depois, use **Implantar → Gerenciar implantações → ✏️ Editar → Versão: Nova versão** para a URL continuar a mesma.
+
+## Segurança
+
+- **O texto não sai do navegador** para formatar ou gerar o .docx. Só saem a URL a extrair e o arquivo enviado por e-mail, e os dois vão para o **seu** Apps Script, que roda na **sua** conta Google e não grava nada.
+- **Nenhum segredo no GitHub:** a URL do backend e a chave ficam só no `localStorage` do navegador em que você configurou. A chave fica nas *Propriedades do script*, não no código.
+- **Sem relé de spam:** o backend só envia para endereços em `DESTINATARIOS_PERMITIDOS`, só aceita anexo que seja um .docx (assinatura ZIP) e tem limite de 30 chamadas/minuto, além de bloqueio de 15 minutos após 10 chaves erradas.
+- **Páginas extraídas não executam código:** o HTML baixado é lido num documento inerte (`DOMParser`), e só o texto vai para o editor. O rascunho restaurado passa pelo DOMPurify, e a página tem Content-Security-Policy restritiva.
+- **Cuidado:** qualquer pessoa com a chave consegue usar o seu backend (dentro desses limites). Se ela vazar, troque o valor de `CHAVE_ACESSO` nas propriedades do script.
+- Para conteúdo sigiloso, prefira **Baixar .docx** em vez do e-mail. O e-mail passa pela sua conta Google como qualquer outro.
+
+## Limites conhecidos
+
+- Sites com paywall rígido, bloqueio anti-robô ou conteúdo carregado só por JavaScript podem não ser extraídos. O pedido sai dos servidores do Google, como acontecia no bot a partir do seu PC.
+- Cota de e-mail do Google: cerca de 100 destinatários/dia em conta gratuita.
+- *Localizar e substituir* não encontra um termo que tenha formatação mudando no meio da palavra.
+
+## Depuração
+
+O painel **🪵 Log de depuração**, no fim da página, mostra cada etapa (extração, geração, chamadas ao backend, tempos e erros), com opção de copiar. O mesmo log aparece no console do navegador (F12) com o prefixo `[Guarial]`. No backend, os logs ficam em **Execuções** no editor do Apps Script.
+
+## Versão Streamlit (antiga)
+
+`app.py` + `requirements.txt` continuam no repositório e no Streamlit Cloud. Para rodar localmente: `pip install -r requirements.txt` e `streamlit run app.py`.
