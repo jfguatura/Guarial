@@ -1,0 +1,894 @@
+/*
+ * Guarial — formatação Arial 16 no navegador.
+ *
+ * Tudo roda aqui, no navegador: edição, extração do artigo (Mozilla Readability) e geração do .docx (docx.js).
+ * O backend (Google Apps Script) só é chamado para duas coisas que o navegador não consegue fazer sozinho:
+ *   1) buscar o HTML de uma URL de outro site (bloqueio de CORS);
+ *   2) enviar o .docx por e-mail.
+ *
+ * Log: tudo é registrado no console (prefixo [Guarial]) e no painel "Log de depuração" da página.
+ */
+(function () {
+  'use strict';
+
+  const VERSAO = '2.0.0';
+
+  // ================================================================
+  // CONFIGURAÇÃO DO DOCUMENTO (mesmos valores do app.py / formatador.py)
+  // ================================================================
+  const DOC = {
+    fonte: 'Arial',
+    tamanhoMeiosPontos: 32,          // 16 pt
+    tamanhoRodapeMeiosPontos: 20,    // 10 pt
+    corRodape: '969696',             // RGB(150, 150, 150)
+    espacoAntesDepoisTwips: 240,     // 12 pt
+    larguraA4: 11906, alturaA4: 16838,
+    margemVertical: 1440,            // 1"
+    margemLateral: 1699,             // 1,18"
+    limiteNome: 100,
+  };
+  const MIME_DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const LIMITE_EMAIL_BYTES = 10 * 1024 * 1024;
+  const TAGS_DE_TEXTO = ['p', 'h2', 'h3', 'h4', 'li', 'blockquote'];
+  const LS = { config: 'guarial.config', rascunho: 'guarial.rascunho', fonte: 'guarial.fonte', logDetalhado: 'guarial.logDetalhado' };
+
+  const $ = (id) => document.getElementById(id);
+
+  // ================================================================
+  // LOG (console + painel)
+  // ================================================================
+  const Log = {
+    max: 500,
+    linhas: [],
+    detalhado: true,
+    add(nivel, msg, dados) {
+      const hora = new Date().toLocaleTimeString('pt-BR', { hour12: false }) + '.' + String(Date.now() % 1000).padStart(3, '0');
+      const metodo = console[nivel] ? nivel : 'log';
+      if (dados !== undefined) console[metodo](`[Guarial ${hora}] ${msg}`, dados);
+      else console[metodo](`[Guarial ${hora}] ${msg}`);
+
+      let extra = '';
+      if (dados !== undefined) {
+        try { extra = ' ' + (typeof dados === 'string' ? dados : JSON.stringify(dados, null, 0)); } catch (e) { extra = ' [dados não serializáveis]'; }
+        if (extra.length > 600) extra = extra.slice(0, 600) + '…';
+      }
+      this.linhas.push({ nivel, texto: `${hora} ${nivel.toUpperCase().padEnd(5)} ${msg}${extra}` });
+      if (this.linhas.length > this.max) this.linhas.shift();
+      this.render();
+    },
+    render() {
+      const pre = $('saidaLog');
+      if (!pre) return;
+      const visiveis = this.linhas.filter((l) => this.detalhado || l.nivel !== 'debug');
+      pre.replaceChildren(...visiveis.map((l) => {
+        const s = document.createElement('span');
+        s.className = 'l-' + l.nivel;
+        s.textContent = l.texto + '\n';
+        return s;
+      }));
+      pre.scrollTop = pre.scrollHeight;
+      const erros = this.linhas.filter((l) => l.nivel === 'error').length;
+      $('contadorLog').textContent = `(${this.linhas.length} linhas${erros ? `, ${erros} erro(s)` : ''})`;
+    },
+    texto() { return this.linhas.map((l) => l.texto).join('\n'); },
+  };
+  const log = {
+    debug: (m, d) => Log.add('debug', m, d),
+    info: (m, d) => Log.add('info', m, d),
+    warn: (m, d) => Log.add('warn', m, d),
+    error: (m, d) => Log.add('error', m, d),
+  };
+  window.addEventListener('error', (e) => log.error('Erro não tratado: ' + e.message, { arquivo: e.filename, linha: e.lineno }));
+  window.addEventListener('unhandledrejection', (e) => log.error('Promessa rejeitada sem tratamento', String(e.reason && e.reason.message || e.reason)));
+
+  // ================================================================
+  // UTILITÁRIOS
+  // ================================================================
+  function lsGet(chave, padrao) {
+    try {
+      const v = localStorage.getItem(chave);
+      return v == null ? padrao : JSON.parse(v);
+    } catch (e) {
+      log.warn(`localStorage indisponível ao ler "${chave}"`, e.message);
+      return padrao;
+    }
+  }
+  function lsSet(chave, valor) {
+    try { localStorage.setItem(chave, JSON.stringify(valor)); return true; } catch (e) {
+      log.warn(`localStorage indisponível ao gravar "${chave}"`, e.message);
+      return false;
+    }
+  }
+  function lsDel(chave) { try { localStorage.removeItem(chave); } catch (e) { /* ignora */ } }
+
+  function escaparHtml(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+  function escaparRegex(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+  function normalizarEspacos(s) { return s.replace(/[\s\u00a0]+/g, ' ').trim(); }
+  function formatarBytes(n) { return n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(2)} MB`; }
+  function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
+
+  function aviso(msg, tipo = 'info', ms = 4500) {
+    const el = document.createElement('div');
+    el.className = 'aviso ' + ({ ok: 'ok', erro: 'erro', alerta: 'aviso-alerta' }[tipo] || '');
+    el.textContent = msg;
+    const pilha = $('avisos');
+    pilha.appendChild(el);
+    while (pilha.children.length > 3) pilha.firstChild.remove(); // no máximo 3 avisos na tela
+    setTimeout(() => el.remove(), ms);
+  }
+
+  async function comBotaoOcupado(botao, fn) {
+    if (botao.disabled) return;
+    botao.disabled = true;
+    botao.classList.add('ocupado');
+    try { return await fn(); } finally {
+      botao.disabled = false;
+      botao.classList.remove('ocupado');
+    }
+  }
+
+  function dataHoje() {
+    const d = new Date();
+    return String(d.getDate()).padStart(2, '0') + String(d.getMonth() + 1).padStart(2, '0') + d.getFullYear();
+  }
+
+  /** Porte de sanitizar_titulo_arquivo() do formatador.py: nome seguro no Windows sem cortar palavras ao meio. */
+  function sanitizarTitulo(titulo, maxLen = DOC.limiteNome) {
+    if (!titulo) return 'Artigo';
+    let limpo = titulo.replace(/[\x00-\x1f]+/g, ' ').trim();
+    limpo = limpo.replace(/\s*[\\/*?:"<>|]+\s*/g, (m) => (/^\s/.test(m) || /\s$/.test(m) ? ' - ' : '-'));
+    limpo = limpo.replace(/\s+/g, ' ');
+    limpo = limpo.replace(/(?:\s-\s)+(?:-\s)*/g, ' - ');
+    limpo = limpo.replace(/-{2,}/g, '-').replace(/^[\s.\-_]+|[\s.\-_]+$/g, '');
+    if (!limpo) return 'Artigo';
+    if (limpo.length > maxLen) {
+      let corte = limpo.slice(0, maxLen);
+      if (corte.includes(' ')) corte = corte.slice(0, corte.lastIndexOf(' '));
+      limpo = corte.replace(/^[\s.\-_]+|[\s.\-_]+$/g, '');
+    }
+    return limpo || 'Artigo';
+  }
+
+  // ================================================================
+  // CONFIGURAÇÕES (só no localStorage deste navegador)
+  // ================================================================
+  const Config = {
+    ler() { return Object.assign({ url: '', chave: '', emailPadrao: '' }, lsGet(LS.config, {})); },
+    salvar(cfg) { lsSet(LS.config, cfg); log.info('Configurações salvas', { url: cfg.url ? cfg.url.slice(0, 60) + '…' : '(vazia)', temChave: !!cfg.chave, emailPadrao: cfg.emailPadrao || '(vazio)' }); },
+  };
+
+  // ================================================================
+  // EDITOR
+  // ================================================================
+  const editor = $('editor');
+  let fonteAtual = lsGet(LS.fonte, null); // { url, titulo } da última extração
+
+  function editorVazio() {
+    return !editor.textContent.trim();
+  }
+
+  function atualizarPlaceholder() {
+    editor.classList.toggle('vazio', editorVazio());
+  }
+
+  /** Garante que o editor só tenha <p> no primeiro nível (o navegador às vezes cria <div>, <br> soltos ou texto solto). */
+  function normalizarEditor() {
+    const nos = Array.from(editor.childNodes);
+    let mudou = 0;
+    let pAtual = null;
+    for (const no of nos) {
+      const ehBloco = no.nodeType === 1 && /^(P|DIV|H[1-6]|BLOCKQUOTE|LI|UL|OL|SECTION|ARTICLE)$/.test(no.nodeName);
+      if (no.nodeType === 1 && no.nodeName === 'P') { pAtual = null; continue; }
+      if (ehBloco) {
+        // Converte o bloco em <p>, preservando a formatação em linha
+        const p = document.createElement('p');
+        while (no.firstChild) p.appendChild(no.firstChild);
+        no.replaceWith(p);
+        pAtual = null;
+        mudou++;
+        continue;
+      }
+      if (no.nodeType === 3 && !no.textContent.trim()) { no.remove(); continue; }
+      // Texto solto ou elemento em linha fora de parágrafo: agrupa num <p>
+      if (!pAtual) { pAtual = document.createElement('p'); editor.insertBefore(pAtual, no); }
+      pAtual.appendChild(no);
+      mudou++;
+    }
+    // Parágrafo dentro de parágrafo (acontece em colagens): achata
+    editor.querySelectorAll('p p, p div').forEach((interno) => {
+      const externo = interno.parentElement.closest('p');
+      if (!externo) return;
+      externo.after(interno.nodeName === 'P' ? interno : Object.assign(document.createElement('p'), { innerHTML: interno.innerHTML }));
+      if (interno.nodeName !== 'P') interno.remove();
+      mudou++;
+    });
+    if (!editor.firstChild) editor.innerHTML = '<p><br></p>';
+    if (mudou) log.debug(`Editor normalizado (${mudou} ajuste(s))`);
+  }
+
+  /**
+   * Lê o editor e devolve a lista de parágrafos, cada um como lista de trechos
+   * { texto, negrito, italico, sublinhado }. Quebras <br> viram parágrafos novos (como no app original).
+   */
+  function lerParagrafos() {
+    const saida = [];
+    for (const bloco of editor.children) {
+      let atual = [];
+      const partes = [atual];
+      (function percorrer(no, fmt) {
+        if (no.nodeType === 3) {
+          const t = no.textContent.replace(/[\s\u00a0]+/g, ' ');
+          if (t) atual.push({ texto: t, ...fmt });
+          return;
+        }
+        if (no.nodeType !== 1) return;
+        const nome = no.nodeName;
+        if (nome === 'BR') { atual = []; partes.push(atual); return; }
+        const f = { ...fmt };
+        if (nome === 'B' || nome === 'STRONG') f.negrito = true;
+        if (nome === 'I' || nome === 'EM') f.italico = true;
+        if (nome === 'U') f.sublinhado = true;
+        const st = no.style;
+        if (st) {
+          if (st.fontWeight === 'bold' || Number(st.fontWeight) >= 600) f.negrito = true;
+          if (st.fontStyle === 'italic') f.italico = true;
+          if ((st.textDecorationLine || st.textDecoration || '').includes('underline')) f.sublinhado = true;
+        }
+        for (const filho of no.childNodes) percorrer(filho, f);
+      })(bloco, { negrito: false, italico: false, sublinhado: false });
+
+      for (const trechos of partes) {
+        // Junta trechos com a mesma formatação e apara espaços nas pontas do parágrafo
+        const junto = [];
+        for (const t of trechos) {
+          const ult = junto[junto.length - 1];
+          if (ult && ult.negrito === t.negrito && ult.italico === t.italico && ult.sublinhado === t.sublinhado) ult.texto += t.texto;
+          else junto.push({ ...t });
+        }
+        if (junto.length) {
+          junto[0].texto = junto[0].texto.replace(/^ +/, '');
+          junto[junto.length - 1].texto = junto[junto.length - 1].texto.replace(/ +$/, '');
+        }
+        const limpos = junto.map((t) => ({ ...t, texto: t.texto.replace(/ {2,}/g, ' ') })).filter((t) => t.texto);
+        if (limpos.length) saida.push(limpos);
+      }
+    }
+    return saida;
+  }
+
+  function textoDoParagrafo(trechos) { return trechos.map((t) => t.texto).join(''); }
+
+  /** Troca todo o conteúdo do editor por HTML novo, de forma que o Ctrl+Z do navegador consiga desfazer. */
+  function substituirConteudo(html, motivo) {
+    editor.focus();
+    const sel = window.getSelection();
+    const faixa = document.createRange();
+    faixa.selectNodeContents(editor);
+    sel.removeAllRanges();
+    sel.addRange(faixa);
+    let ok = false;
+    try { ok = document.execCommand('insertHTML', false, html || '<p><br></p>'); } catch (e) { log.warn('insertHTML falhou', e.message); }
+    if (!ok) {
+      log.debug('insertHTML indisponível; usando innerHTML (sem desfazer)');
+      editor.innerHTML = html || '<p><br></p>';
+    }
+    normalizarEditor();
+    sel.removeAllRanges();
+    log.info(`Conteúdo do editor substituído${motivo ? ' — ' + motivo : ''}`);
+    aposMudanca();
+  }
+
+  function definirParagrafosTexto(textos, motivo) {
+    const html = textos.map((t) => `<p>${escaparHtml(t)}</p>`).join('');
+    substituirConteudo(html, motivo);
+  }
+
+  /** Colagem: sempre como texto puro, uma linha = um parágrafo (igual ao app Streamlit). */
+  editor.addEventListener('paste', (e) => {
+    const texto = (e.clipboardData || window.clipboardData)?.getData('text/plain');
+    if (texto == null) return;
+    e.preventDefault();
+    const linhas = texto.split(/\r\n|\r|\n|\u2028|\u2029/).map((l) => l.replace(/\u00a0/g, ' ').trim()).filter(Boolean);
+    log.info(`Colagem recebida: ${texto.length} caracteres, ${linhas.length} linha(s) com texto`);
+    if (!linhas.length) return;
+    if (linhas.length === 1) {
+      document.execCommand('insertText', false, linhas[0]);
+    } else if (editorVazio()) {
+      definirParagrafosTexto(linhas, 'colagem em editor vazio');
+      return;
+    } else {
+      document.execCommand('insertHTML', false, linhas.map((l) => `<p>${escaparHtml(l)}</p>`).join(''));
+      normalizarEditor();
+    }
+    aposMudanca();
+  });
+
+  editor.addEventListener('drop', (e) => {
+    // Arrastar texto de fora: trata como colagem de texto puro
+    const texto = e.dataTransfer && e.dataTransfer.getData('text/plain');
+    if (!texto) return;
+    e.preventDefault();
+    log.debug('Texto arrastado para o editor');
+    document.execCommand('insertText', false, texto);
+  });
+
+  editor.addEventListener('input', () => aposMudanca());
+  editor.addEventListener('blur', () => normalizarEditor());
+
+  editor.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') { e.preventDefault(); alternarLocalizar(true); }
+  });
+
+  // ---------- Barra de ferramentas ----------
+  document.querySelectorAll('.btn-ferr[data-cmd]').forEach((btn) => {
+    btn.addEventListener('mousedown', (e) => e.preventDefault()); // não tira a seleção do editor
+    btn.addEventListener('click', () => {
+      const cmd = btn.dataset.cmd;
+      editor.focus();
+      const ok = document.execCommand(cmd, false, null);
+      log.debug(`Comando "${cmd}" ${ok ? 'aplicado' : 'não suportado pelo navegador'}`);
+      aposMudanca();
+    });
+  });
+
+  function atualizarEstadoBotoes() {
+    for (const cmd of ['bold', 'italic', 'underline']) {
+      const b = document.querySelector(`.btn-ferr[data-cmd="${cmd}"]`);
+      try { b.classList.toggle('ativo', editor.contains(window.getSelection().anchorNode) && document.queryCommandState(cmd)); } catch (e) { /* ignora */ }
+    }
+  }
+  document.addEventListener('selectionchange', atualizarEstadoBotoes);
+
+  /** Junta linhas quebradas no meio da frase (texto copiado de PDF). Mantém o título separado. */
+  $('btnUnirLinhas').addEventListener('click', () => {
+    normalizarEditor();
+    const copia = editor.cloneNode(true);
+    const ps = Array.from(copia.querySelectorAll(':scope > p'));
+    const fimDeFrase = /[.!?:;…"”»)\]]$/;
+    let unidos = 0;
+    for (let i = 1; i < ps.length - 1; i++) {
+      const atual = ps[i];
+      if (!atual.parentNode) continue; // já foi unido ao anterior (a cópia não está no documento, então isConnected não serve)
+      let prox = atual.nextElementSibling;
+      while (prox && !fimDeFrase.test(atual.textContent.trim()) && prox.textContent.trim()) {
+        const t = atual.textContent.trim();
+        if (/-$/.test(t) && /^\p{Ll}/u.test(prox.textContent.trim())) {
+          // Palavra hifenizada na quebra de linha: "admi-" + "nistração"
+          removerUltimoHifen(atual);
+          atual.append(...prox.childNodes);
+        } else {
+          atual.append(' ', ...prox.childNodes);
+        }
+        prox.remove();
+        unidos++;
+        prox = atual.nextElementSibling;
+      }
+    }
+    log.info(`Unir linhas quebradas: ${unidos} junção(ões)`);
+    if (!unidos) { aviso('Nenhuma linha quebrada encontrada.'); return; }
+    substituirConteudo(copia.innerHTML, 'unir linhas quebradas');
+    aviso(`${unidos} linha(s) unida(s). Ctrl+Z desfaz.`, 'ok');
+  });
+
+  function removerUltimoHifen(el) {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let ultimo = null;
+    while (walker.nextNode()) if (walker.currentNode.textContent.trim()) ultimo = walker.currentNode;
+    if (ultimo) ultimo.textContent = ultimo.textContent.replace(/-\s*$/, '');
+  }
+
+  $('btnRemoverVazios').addEventListener('click', () => {
+    normalizarEditor();
+    const copia = editor.cloneNode(true);
+    let removidos = 0;
+    copia.querySelectorAll(':scope > p').forEach((p) => { if (!p.textContent.trim()) { p.remove(); removidos++; } });
+    log.info(`Remover vazios: ${removidos} parágrafo(s)`);
+    if (!removidos) { aviso('Não há parágrafos vazios.'); return; }
+    substituirConteudo(copia.innerHTML, 'remover parágrafos vazios');
+    aviso(`${removidos} parágrafo(s) vazio(s) removido(s).`, 'ok');
+  });
+
+  // ---------- Localizar e substituir ----------
+  function alternarLocalizar(abrir) {
+    const painel = $('painelLocalizar');
+    const mostrar = abrir ?? painel.hidden;
+    painel.hidden = !mostrar;
+    $('btnLocalizar').setAttribute('aria-expanded', String(mostrar));
+    $('btnLocalizar').classList.toggle('ativo', mostrar);
+    if (mostrar) {
+      const sel = String(window.getSelection() || '').trim();
+      if (sel && sel.length < 80) $('campoLocalizar').value = sel;
+      $('campoLocalizar').focus();
+      contarOcorrencias();
+    }
+  }
+  $('btnLocalizar').addEventListener('click', () => alternarLocalizar());
+
+  function regexLocalizar() {
+    const termo = $('campoLocalizar').value;
+    if (!termo) return null;
+    return new RegExp(escaparRegex(termo), $('chkMaiusculas').checked ? 'g' : 'gi');
+  }
+  function contarOcorrencias() {
+    const re = regexLocalizar();
+    if (!re) { $('resultadoLocalizar').textContent = ''; return 0; }
+    const n = (editor.textContent.match(re) || []).length;
+    $('resultadoLocalizar').textContent = `${n} ocorrência(s)`;
+    return n;
+  }
+  $('campoLocalizar').addEventListener('input', debounce(contarOcorrencias, 150));
+  $('chkMaiusculas').addEventListener('change', contarOcorrencias);
+  $('campoLocalizar').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('btnSubstituirTudo').click(); } if (e.key === 'Escape') alternarLocalizar(false); });
+  $('campoSubstituir').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('btnSubstituirTudo').click(); } if (e.key === 'Escape') alternarLocalizar(false); });
+
+  $('btnSubstituirTudo').addEventListener('click', () => {
+    const re = regexLocalizar();
+    if (!re) { aviso('Digite o que localizar.', 'alerta'); return; }
+    const novo = $('campoSubstituir').value;
+    const copia = editor.cloneNode(true);
+    const walker = document.createTreeWalker(copia, NodeFilter.SHOW_TEXT);
+    let total = 0;
+    const nos = [];
+    while (walker.nextNode()) nos.push(walker.currentNode);
+    for (const no of nos) {
+      const n = (no.textContent.match(re) || []).length;
+      if (n) { total += n; no.textContent = no.textContent.replace(re, () => novo); }
+    }
+    log.info(`Substituir tudo: "${$('campoLocalizar').value}" → "${novo}" (${total} troca(s))`);
+    if (!total) { aviso('Nada encontrado (trechos com formatação no meio da palavra não são localizados).', 'alerta', 6000); return; }
+    substituirConteudo(copia.innerHTML, 'localizar e substituir');
+    contarOcorrencias();
+    aviso(`${total} substituição(ões). Ctrl+Z desfaz.`, 'ok');
+  });
+
+  // ---------- Depois de qualquer mudança ----------
+  const salvarRascunho = debounce(() => {
+    const html = editor.innerHTML;
+    if (editorVazio()) { lsDel(LS.rascunho); $('estadoRascunho').textContent = ''; return; }
+    if (lsSet(LS.rascunho, { html, salvoEm: Date.now() })) {
+      $('estadoRascunho').textContent = 'Rascunho salvo neste navegador às ' + new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+      log.debug(`Rascunho salvo (${formatarBytes(html.length)})`);
+    }
+  }, 800);
+
+  function aposMudanca() {
+    atualizarPlaceholder();
+    atualizarEstatisticas();
+    atualizarNomeAutomatico();
+    salvarRascunho();
+  }
+
+  function atualizarEstatisticas() {
+    const paras = lerParagrafos();
+    const texto = paras.map(textoDoParagrafo).join(' ');
+    const palavras = texto ? texto.split(/\s+/).filter(Boolean).length : 0;
+    $('estatisticas').textContent = `${paras.length} parágrafo(s) · ${palavras.toLocaleString('pt-BR')} palavra(s) · ${texto.length.toLocaleString('pt-BR')} caracteres`;
+  }
+
+  // ================================================================
+  // NOME DO ARQUIVO
+  // ================================================================
+  let nomeEditadoManualmente = false;
+
+  function nomeAutomatico() {
+    const paras = lerParagrafos();
+    const titulo = paras.length ? textoDoParagrafo(paras[0]) : '';
+    return `${sanitizarTitulo(titulo)} - ${dataHoje()}.docx`;
+  }
+  function atualizarNomeAutomatico() {
+    if (!nomeEditadoManualmente) $('campoNomeArquivo').value = editorVazio() ? '' : nomeAutomatico();
+  }
+  function nomeFinal() {
+    let nome = $('campoNomeArquivo').value.trim() || nomeAutomatico();
+    nome = nome.replace(/\.docx$/i, '');
+    nome = sanitizarTitulo(nome, 150);
+    return nome + '.docx';
+  }
+  $('campoNomeArquivo').addEventListener('input', () => {
+    nomeEditadoManualmente = !!$('campoNomeArquivo').value.trim();
+    log.debug(`Nome do arquivo ${nomeEditadoManualmente ? 'editado manualmente' : 'voltou ao automático'}`);
+  });
+  $('btnNomeAuto').addEventListener('click', () => {
+    nomeEditadoManualmente = false;
+    atualizarNomeAutomatico();
+    log.debug('Nome do arquivo redefinido para o automático');
+  });
+
+  // ================================================================
+  // GERAÇÃO DO .DOCX (docx.js) — mesma formatação do python-docx
+  // ================================================================
+  async function gerarDocx() {
+    if (!window.docx) throw new Error('Biblioteca docx.js não carregou (assets/vendor/docx.min.js).');
+    normalizarEditor();
+    const paras = lerParagrafos();
+    if (!paras.length) throw new Error('O documento está vazio.');
+    const { Document, Packer, Paragraph, TextRun, AlignmentType, Footer, PageNumber } = window.docx;
+    const t0 = performance.now();
+
+    const paragrafos = paras.map((trechos, i) => new Paragraph({
+      alignment: AlignmentType.JUSTIFIED,
+      spacing: { before: DOC.espacoAntesDepoisTwips, after: DOC.espacoAntesDepoisTwips, line: 240 },
+      children: trechos.map((t) => new TextRun({
+        text: t.texto,
+        font: DOC.fonte,
+        size: DOC.tamanhoMeiosPontos,
+        bold: i === 0 ? true : t.negrito || undefined,   // primeira linha = título em negrito
+        italics: t.italico || undefined,
+        underline: t.sublinhado ? {} : undefined,
+      })),
+    }));
+
+    const doc = new Document({
+      creator: 'Guarial',
+      title: textoDoParagrafo(paras[0]).slice(0, 250),
+      styles: {
+        default: {
+          document: {
+            run: { font: DOC.fonte, size: DOC.tamanhoMeiosPontos }, // estilo Normal em Arial 16: o que for digitado depois no Word sai igual
+          },
+        },
+      },
+      sections: [{
+        properties: {
+          page: {
+            size: { width: DOC.larguraA4, height: DOC.alturaA4 },
+            margin: { top: DOC.margemVertical, bottom: DOC.margemVertical, left: DOC.margemLateral, right: DOC.margemLateral },
+          },
+        },
+        footers: {
+          default: new Footer({
+            children: [new Paragraph({
+              alignment: AlignmentType.RIGHT,
+              spacing: { before: 0, after: 0 },
+              children: [new TextRun({ children: [PageNumber.CURRENT], font: DOC.fonte, size: DOC.tamanhoRodapeMeiosPontos, color: DOC.corRodape })],
+            })],
+          }),
+        },
+        children: paragrafos,
+      }],
+    });
+
+    const blob = await Packer.toBlob(doc);
+    const nome = nomeFinal();
+    log.info(`DOCX gerado: "${nome}"`, { paragrafos: paras.length, tamanho: formatarBytes(blob.size), ms: Math.round(performance.now() - t0) });
+    return { blob, nome, titulo: textoDoParagrafo(paras[0]) };
+  }
+
+  function baixarBlob(blob, nome) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = nome;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+
+  $('btnBaixar').addEventListener('click', () => comBotaoOcupado($('btnBaixar'), async () => {
+    try {
+      const { blob, nome } = await gerarDocx();
+      baixarBlob(blob, nome);
+      aviso(`Arquivo gerado: ${nome}`, 'ok');
+    } catch (e) {
+      log.error('Falha ao gerar/baixar o .docx', e.message);
+      aviso(e.message, 'erro', 7000);
+    }
+  }));
+
+  // Compartilhar (celular: manda direto para Gmail, WhatsApp, Drive… sem backend)
+  (function prepararCompartilhar() {
+    try {
+      const teste = new File([''], 'teste.docx', { type: MIME_DOCX });
+      if (navigator.canShare && navigator.canShare({ files: [teste] })) {
+        $('btnCompartilhar').hidden = false;
+        log.debug('Compartilhamento de arquivos disponível neste navegador');
+      } else {
+        log.debug('Compartilhamento de arquivos indisponível neste navegador (normal no computador)');
+      }
+    } catch (e) { log.debug('Web Share não suportado', e.message); }
+  })();
+
+  $('btnCompartilhar').addEventListener('click', () => comBotaoOcupado($('btnCompartilhar'), async () => {
+    try {
+      const { blob, nome, titulo } = await gerarDocx();
+      const arquivo = new File([blob], nome, { type: MIME_DOCX });
+      await navigator.share({ files: [arquivo], title: titulo });
+      log.info('Arquivo entregue ao menu de compartilhamento do sistema');
+    } catch (e) {
+      if (e.name === 'AbortError') { log.debug('Compartilhamento cancelado pelo usuário'); return; }
+      log.error('Falha ao compartilhar', e.message);
+      aviso('Não foi possível compartilhar: ' + e.message, 'erro', 7000);
+    }
+  }));
+
+  // ================================================================
+  // BACKEND (Google Apps Script)
+  // ================================================================
+  async function chamarBackend(acao, dados = {}, { timeoutMs = 60000, cfg = Config.ler() } = {}) {
+    if (!cfg.url) throw new Error('Backend não configurado. Abra ⚙️ Configurações e informe a URL do Apps Script.');
+    if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(cfg.url)) {
+      throw new Error('A URL do backend deve ser a de uma implantação do Apps Script, terminando em /exec.');
+    }
+    if (!cfg.chave) throw new Error('Informe a chave de acesso em ⚙️ Configurações.');
+
+    const controle = new AbortController();
+    const timer = setTimeout(() => controle.abort(), timeoutMs);
+    const t0 = performance.now();
+    log.info(`→ Backend: ação "${acao}"`, Object.fromEntries(Object.entries(dados).map(([k, v]) => [k, typeof v === 'string' && v.length > 120 ? `[${v.length} caracteres]` : v])));
+    let resp;
+    try {
+      // Corpo em text/plain: requisição "simples", sem preflight de CORS (o Apps Script não responde OPTIONS)
+      resp = await fetch(cfg.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ acao, chave: cfg.chave, ...dados }),
+        redirect: 'follow',
+        credentials: 'omit',
+        signal: controle.signal,
+      });
+    } catch (e) {
+      if (e.name === 'AbortError') throw new Error(`O backend não respondeu em ${timeoutMs / 1000} s.`);
+      log.error('Falha de rede ao chamar o backend', e.message);
+      throw new Error('Não foi possível falar com o backend. Confira a URL e se a implantação está com acesso para "Qualquer pessoa".');
+    } finally { clearTimeout(timer); }
+
+    const texto = await resp.text();
+    const ms = Math.round(performance.now() - t0);
+    let json;
+    try { json = JSON.parse(texto); } catch (e) {
+      log.error(`Resposta não-JSON do backend (HTTP ${resp.status}, ${ms} ms)`, texto.slice(0, 300));
+      throw new Error('Resposta inesperada do backend. Provável causa: implantação sem acesso para "Qualquer pessoa" ou URL de teste (/dev) em vez de /exec.');
+    }
+    log.info(`← Backend: "${acao}" ${json.ok ? 'OK' : 'ERRO'} em ${ms} ms`, json.ok ? Object.fromEntries(Object.entries(json).filter(([k]) => k !== 'html')) : json.erro);
+    if (!json.ok) throw new Error(json.erro || 'Erro desconhecido no backend.');
+    return json;
+  }
+
+  // ================================================================
+  // EXTRAÇÃO DE ARTIGO (Readability, igual ao bot do Telegram)
+  // ================================================================
+  function nomesDoSite(doc, url) {
+    const nomes = [];
+    for (const seletor of ['meta[property="og:site_name"]', 'meta[name="application-name"]']) {
+      const c = doc.querySelector(seletor)?.getAttribute('content')?.trim();
+      if (c) nomes.push(c);
+    }
+    try { const host = new URL(url).hostname.replace(/^www\./, ''); if (host) nomes.push(host); } catch (e) { /* ignora */ }
+    return nomes;
+  }
+
+  function removerNomeDoSite(titulo, nomes) {
+    for (const nome of nomes) {
+      const novo = titulo.replace(new RegExp(`\\s+[|\\-–—:]\\s+${escaparRegex(nome)}\\s*$`, 'i'), '').trim();
+      if (novo && novo !== titulo) return novo;
+    }
+    return titulo;
+  }
+
+  function textoDoElemento(el) {
+    const c = el.cloneNode(true);
+    c.querySelectorAll('br').forEach((br) => br.replaceWith(' '));
+    return normalizarEspacos(c.textContent || '');
+  }
+
+  /** Porte de extrair_paragrafos_da_url() do formatador.py (a parte depois do download). */
+  function extrairParagrafosDoHtml(html, url) {
+    if (!window.Readability) throw new Error('Biblioteca Readability não carregou (assets/vendor/Readability.min.js).');
+    const t0 = performance.now();
+    // DOMParser cria um documento inerte: scripts da página NÃO são executados
+    const docBruto = new DOMParser().parseFromString(html, 'text/html');
+
+    const artigo = new Readability(docBruto.cloneNode(true), { charThreshold: 300 }).parse();
+    log.debug('Readability concluído', { temArtigo: !!artigo, titulo: artigo?.title, tamanhoConteudo: artigo?.content?.length, siteName: artigo?.siteName });
+    const nomes = nomesDoSite(docBruto, url);
+
+    // 1. Título: Readability → <h1> → <title>
+    let titulo = (artigo?.title || '').trim();
+    if (!titulo) titulo = textoDoElemento(docBruto.querySelector('h1') || docBruto.createElement('i'));
+    if (!titulo && docBruto.title) titulo = docBruto.title.trim().split(/\s+[|\-–—]\s+/)[0].trim();
+    titulo = removerNomeDoSite(normalizarEspacos(titulo), nomes);
+
+    const paragrafos = [];
+    if (titulo) paragrafos.push(titulo);
+
+    // 2. Parágrafos, subtítulos, itens de lista e citações — só blocos "folha"
+    const conteudo = new DOMParser().parseFromString(artigo?.content || '', 'text/html');
+    const seletor = TAGS_DE_TEXTO.join(',');
+    for (const tag of conteudo.body.querySelectorAll(seletor)) {
+      if (tag.querySelector(seletor)) continue;
+      let texto = textoDoElemento(tag);
+      if (!texto) continue;
+      if (tag.nodeName === 'LI' || tag.closest('li')) texto = '• ' + texto;
+      if (texto === titulo || (paragrafos.length && texto === paragrafos[paragrafos.length - 1])) continue;
+      paragrafos.push(texto);
+    }
+    log.info(`Extração concluída: ${paragrafos.length} bloco(s) em ${Math.round(performance.now() - t0)} ms`, { titulo });
+    return paragrafos;
+  }
+
+  $('formUrl').addEventListener('submit', (e) => {
+    e.preventDefault();
+    comBotaoOcupado($('btnExtrair'), async () => {
+      let url = $('campoUrl').value.trim();
+      if (!url) { aviso('Cole uma URL para extrair.', 'alerta'); return; }
+      if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+      try { new URL(url); } catch (err) { aviso('URL inválida.', 'erro'); return; }
+
+      if (!editorVazio() && !confirm('O editor já tem texto. Substituir pelo conteúdo da URL? (Ctrl+Z desfaz)')) {
+        log.debug('Extração cancelada pelo usuário (editor não vazio)');
+        return;
+      }
+      try {
+        aviso('Buscando a página…');
+        const r = await chamarBackend('extrair', { url }, { timeoutMs: 45000 });
+        log.debug(`HTML recebido: ${formatarBytes(r.html.length)}, charset ${r.charset}, HTTP ${r.status}`);
+        const paragrafos = extrairParagrafosDoHtml(r.html, url);
+        if (paragrafos.length < 2) {
+          log.warn('Pouco ou nenhum conteúdo extraído', { blocos: paragrafos.length });
+          aviso('A página respondeu, mas não deu para extrair o texto (paywall, bloqueio anti-bot ou página só em JavaScript).', 'alerta', 8000);
+          if (!paragrafos.length) return;
+        }
+        definirParagrafosTexto(paragrafos, 'extração de ' + url);
+        fonteAtual = { url, titulo: paragrafos[0] };
+        lsSet(LS.fonte, fonteAtual);
+        nomeEditadoManualmente = false;
+        atualizarNomeAutomatico();
+        aviso(`Texto extraído: ${paragrafos.length} parágrafo(s). Revise abaixo.`, 'ok');
+      } catch (err) {
+        log.error('Falha na extração', err.message);
+        aviso(err.message, 'erro', 8000);
+      }
+    });
+  });
+
+  // ================================================================
+  // E-MAIL
+  // ================================================================
+  function blobParaBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const leitor = new FileReader();
+      leitor.onload = () => resolve(String(leitor.result).split(',')[1] || '');
+      leitor.onerror = () => reject(leitor.error);
+      leitor.readAsDataURL(blob);
+    });
+  }
+
+  $('formEmail').addEventListener('submit', (e) => {
+    e.preventDefault();
+    comBotaoOcupado($('btnEmail'), async () => {
+      const para = $('campoEmail').value.trim();
+      if (!/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(para)) { aviso('Informe um e-mail válido.', 'alerta'); $('campoEmail').focus(); return; }
+      try {
+        const { blob, nome, titulo } = await gerarDocx();
+        if (blob.size > LIMITE_EMAIL_BYTES) throw new Error(`Arquivo grande demais para e-mail (${formatarBytes(blob.size)}).`);
+        const base64 = await blobParaBase64(blob);
+        const origem = fonteAtual && fonteAtual.titulo === titulo ? fonteAtual.url : '';
+        await chamarBackend('email', { para, assunto: titulo.slice(0, 200), nomeArquivo: nome, base64, origem }, { timeoutMs: 60000 });
+        aviso(`Enviado para ${para} ✔`, 'ok', 6000);
+      } catch (err) {
+        log.error('Falha no envio por e-mail', err.message);
+        aviso(err.message, 'erro', 8000);
+      }
+    });
+  });
+
+  // ================================================================
+  // DIÁLOGO DE CONFIGURAÇÕES
+  // ================================================================
+  const dlg = $('dlgConfig');
+  function abrirConfig() {
+    const cfg = Config.ler();
+    $('cfgUrl').value = cfg.url;
+    $('cfgChave').value = cfg.chave;
+    $('cfgEmailPadrao').value = cfg.emailPadrao;
+    $('resultadoTeste').textContent = '';
+    if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+    log.debug('Configurações abertas');
+  }
+  function cfgDoFormulario() {
+    return { url: $('cfgUrl').value.trim(), chave: $('cfgChave').value.trim(), emailPadrao: $('cfgEmailPadrao').value.trim() };
+  }
+  $('btnConfig').addEventListener('click', abrirConfig);
+  $('btnCancelarConfig').addEventListener('click', () => dlg.close());
+  $('btnSalvarConfig').addEventListener('click', () => {
+    const cfg = cfgDoFormulario();
+    Config.salvar(cfg);
+    if (cfg.emailPadrao && !$('campoEmail').value) $('campoEmail').value = cfg.emailPadrao;
+    atualizarDicaEmail();
+    dlg.close();
+    aviso('Configurações salvas neste navegador.', 'ok');
+  });
+  $('btnMostrarChave').addEventListener('click', () => {
+    const campo = $('cfgChave');
+    const mostrar = campo.type === 'password';
+    campo.type = mostrar ? 'text' : 'password';
+    $('btnMostrarChave').setAttribute('aria-pressed', String(mostrar));
+  });
+  $('btnTestarBackend').addEventListener('click', () => comBotaoOcupado($('btnTestarBackend'), async () => {
+    const saida = $('resultadoTeste');
+    saida.textContent = 'Testando…';
+    try {
+      const r = await chamarBackend('ping', {}, { timeoutMs: 30000, cfg: cfgDoFormulario() });
+      saida.textContent = `✅ Conectado. Backend versão ${r.versao}. Destinos de e-mail liberados: ${r.destinatarios || '—'}`;
+    } catch (e) {
+      saida.textContent = '❌ ' + e.message;
+    }
+  }));
+
+  function atualizarDicaEmail() {
+    const cfg = Config.ler();
+    $('dicaEmail').textContent = cfg.url
+      ? 'Enviado pelo seu backend no Apps Script, a partir da sua conta Google, só para os destinos liberados nele.'
+      : 'Para enviar por e-mail, configure o backend em ⚙️ Configurações (instruções no README do repositório).';
+  }
+
+  // ================================================================
+  // NOVO DOCUMENTO / LOG
+  // ================================================================
+  $('btnNovo').addEventListener('click', () => {
+    if (!editorVazio() && !confirm('Começar um documento novo? (Ctrl+Z desfaz)')) return;
+    substituirConteudo('<p><br></p>', 'novo documento');
+    fonteAtual = null;
+    lsDel(LS.fonte);
+    $('campoUrl').value = '';
+    nomeEditadoManualmente = false;
+    atualizarNomeAutomatico();
+    editor.focus();
+  });
+
+  $('chkLogDetalhado').addEventListener('change', () => {
+    Log.detalhado = $('chkLogDetalhado').checked;
+    lsSet(LS.logDetalhado, Log.detalhado);
+    Log.render();
+  });
+  $('btnCopiarLog').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(Log.texto()); aviso('Log copiado.', 'ok'); } catch (e) { aviso('Não foi possível copiar: ' + e.message, 'erro'); }
+  });
+  $('btnLimparLog').addEventListener('click', () => { Log.linhas = []; Log.render(); });
+
+  // ================================================================
+  // INICIALIZAÇÃO
+  // ================================================================
+  (function iniciar() {
+    $('versao').textContent = 'v' + VERSAO;
+    Log.detalhado = lsGet(LS.logDetalhado, true);
+    $('chkLogDetalhado').checked = Log.detalhado;
+    try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e) { /* ignora */ }
+
+    log.info(`Guarial v${VERSAO} iniciado`, { navegador: navigator.userAgent.slice(0, 120) });
+    log.debug('Bibliotecas', { docx: !!window.docx, Readability: !!window.Readability, DOMPurify: !!window.DOMPurify });
+    for (const [nome, ok] of [['docx.js', !!window.docx], ['Readability', !!window.Readability], ['DOMPurify', !!window.DOMPurify]]) {
+      if (!ok) { log.error(`Biblioteca ${nome} não carregou`); aviso(`Falha ao carregar ${nome}. Recarregue a página.`, 'erro', 10000); }
+    }
+
+    // Restaura o rascunho, limpando qualquer HTML fora do permitido
+    const rascunho = lsGet(LS.rascunho, null);
+    if (rascunho && rascunho.html && window.DOMPurify) {
+      editor.innerHTML = window.DOMPurify.sanitize(rascunho.html, { ALLOWED_TAGS: ['p', 'b', 'strong', 'i', 'em', 'u', 'br'], ALLOWED_ATTR: [] });
+      normalizarEditor();
+      const quando = new Date(rascunho.salvoEm).toLocaleString('pt-BR');
+      log.info(`Rascunho restaurado (salvo em ${quando})`);
+      $('estadoRascunho').textContent = 'Rascunho restaurado de ' + quando;
+    } else {
+      editor.innerHTML = '<p><br></p>';
+    }
+
+    const cfg = Config.ler();
+    if (cfg.emailPadrao) $('campoEmail').value = cfg.emailPadrao;
+    log.debug('Configuração carregada', { backend: cfg.url ? 'configurado' : 'não configurado', temChave: !!cfg.chave });
+    atualizarDicaEmail();
+    atualizarPlaceholder();
+    atualizarEstatisticas();
+    atualizarNomeAutomatico();
+
+    // Permite abrir já com uma URL: index.html?url=https://...
+    const urlParam = new URLSearchParams(location.search).get('url');
+    if (urlParam) { $('campoUrl').value = urlParam; log.info('URL recebida pelo endereço da página', urlParam); }
+  })();
+
+  // Exposto só para testes/depuração no console: Guarial.extrairParagrafosDoHtml(html, url) etc.
+  window.Guarial = { VERSAO, extrairParagrafosDoHtml, lerParagrafos, gerarDocx, sanitizarTitulo, log: Log };
+})();

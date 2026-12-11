@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#1f3a5f">
+  <title>Guarial · Formatar Arial 16</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%93%9D%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="assets/guarial.css">
+</head>
+<body>
+  <header class="topo">
+    <div class="marca">
+      <span class="marca-icone" aria-hidden="true">📝</span>
+      <div>
+        <h1>Guarial</h1>
+        <p class="sub">Formatar em Arial 16 · A4 · justificado</p>
+      </div>
+    </div>
+    <div class="topo-acoes">
+      <button type="button" id="btnNovo" class="btn btn-claro" title="Começar um documento em branco">Novo</button>
+      <button type="button" id="btnConfig" class="btn btn-claro" title="Configurações do backend e do e-mail">⚙️<span class="rotulo"> Configurações</span></button>
+    </div>
+  </header>
+
+  <main class="conteudo">
+    <!-- 1. ORIGEM -->
+    <section class="cartao" aria-labelledby="tituloOrigem">
+      <h2 id="tituloOrigem"><span class="passo">1</span> Origem do texto</h2>
+      <form id="formUrl" class="linha-url" autocomplete="off">
+        <label for="campoUrl" class="sr-only">URL do artigo</label>
+        <input type="url" id="campoUrl" placeholder="Cole a URL de uma notícia ou artigo (opcional)" inputmode="url">
+        <button type="submit" id="btnExtrair" class="btn btn-primario">Extrair texto</button>
+      </form>
+      <p class="dica">Ou cole/digite o texto direto no editor abaixo. Cada linha vira um parágrafo e a primeira linha é o título, em negrito.</p>
+    </section>
+
+    <!-- 2. EDITOR -->
+    <section class="cartao" aria-labelledby="tituloEditor">
+      <h2 id="tituloEditor"><span class="passo">2</span> Revisar e lapidar</h2>
+
+      <div class="barra" role="toolbar" aria-label="Ferramentas do editor">
+        <div class="grupo">
+          <button type="button" class="btn-ferr" data-cmd="bold" title="Negrito (Ctrl+B)"><b>N</b></button>
+          <button type="button" class="btn-ferr" data-cmd="italic" title="Itálico (Ctrl+I)"><i>I</i></button>
+          <button type="button" class="btn-ferr" data-cmd="underline" title="Sublinhado (Ctrl+U)"><u>S</u></button>
+          <button type="button" class="btn-ferr" data-cmd="removeFormat" title="Limpar formatação do trecho selecionado">⌫ Formatação</button>
+        </div>
+        <div class="grupo">
+          <button type="button" class="btn-ferr" data-cmd="undo" title="Desfazer (Ctrl+Z)">↶</button>
+          <button type="button" class="btn-ferr" data-cmd="redo" title="Refazer (Ctrl+Y)">↷</button>
+        </div>
+        <div class="grupo">
+          <button type="button" class="btn-ferr" id="btnUnirLinhas" title="Junta linhas quebradas no meio da frase (útil para texto copiado de PDF)">Unir linhas quebradas</button>
+          <button type="button" class="btn-ferr" id="btnRemoverVazios" title="Remove parágrafos sem texto">Remover vazios</button>
+          <button type="button" class="btn-ferr" id="btnLocalizar" title="Localizar e substituir (Ctrl+H)" aria-expanded="false" aria-controls="painelLocalizar">🔎 Localizar</button>
+        </div>
+      </div>
+
+      <div id="painelLocalizar" class="painel-localizar" hidden>
+        <label>Localizar <input type="text" id="campoLocalizar"></label>
+        <label>Substituir por <input type="text" id="campoSubstituir"></label>
+        <label class="check"><input type="checkbox" id="chkMaiusculas"> Diferenciar maiúsculas</label>
+        <button type="button" id="btnSubstituirTudo" class="btn btn-claro">Substituir tudo</button>
+        <span id="resultadoLocalizar" class="mudo" aria-live="polite"></span>
+      </div>
+
+      <div class="mesa">
+        <div id="editor" class="folha vazio" contenteditable="true" spellcheck="true" lang="pt-BR"
+             role="textbox" aria-multiline="true" aria-label="Texto do documento"
+             data-placeholder="Cole ou digite o texto aqui. A primeira linha será o título."></div>
+      </div>
+
+      <div class="rodape-editor">
+        <span id="estatisticas" class="mudo">0 parágrafos · 0 palavras</span>
+        <span id="estadoRascunho" class="mudo"></span>
+      </div>
+    </section>
+
+    <!-- 3. EXPORTAR -->
+    <section class="cartao" aria-labelledby="tituloExportar">
+      <h2 id="tituloExportar"><span class="passo">3</span> Exportar</h2>
+
+      <div class="campo">
+        <label for="campoNomeArquivo">Nome do arquivo</label>
+        <div class="linha">
+          <input type="text" id="campoNomeArquivo" placeholder="Título - DDMMAAAA.docx">
+          <button type="button" id="btnNomeAuto" class="btn btn-claro" title="Voltar ao nome automático (título + data)">↺ Automático</button>
+        </div>
+      </div>
+
+      <div class="exportar">
+        <div class="bloco-exportar">
+          <h3>Arquivo</h3>
+          <div class="linha">
+            <button type="button" id="btnBaixar" class="btn btn-primario">⬇️ Baixar .docx</button>
+            <button type="button" id="btnCompartilhar" class="btn btn-claro" hidden>📤 Compartilhar…</button>
+          </div>
+        </div>
+
+        <div class="bloco-exportar">
+          <h3>E-mail</h3>
+          <form id="formEmail" class="linha" autocomplete="on">
+            <label for="campoEmail" class="sr-only">E-mail de destino</label>
+            <input type="email" id="campoEmail" name="email" placeholder="destinatario@exemplo.com">
+            <button type="submit" id="btnEmail" class="btn btn-primario">✉️ Enviar</button>
+          </form>
+          <p class="dica" id="dicaEmail">O envio usa o seu backend no Google Apps Script (veja ⚙️ Configurações).</p>
+        </div>
+      </div>
+    </section>
+
+    <details class="cartao log" id="painelLog">
+      <summary>🪵 Log de depuração <span id="contadorLog" class="mudo"></span></summary>
+      <div class="log-acoes">
+        <label class="check"><input type="checkbox" id="chkLogDetalhado" checked> Detalhado (debug)</label>
+        <button type="button" id="btnCopiarLog" class="btn btn-claro">Copiar log</button>
+        <button type="button" id="btnLimparLog" class="btn btn-claro">Limpar</button>
+      </div>
+      <pre id="saidaLog" aria-live="off"></pre>
+    </details>
+  </main>
+
+  <footer class="rodape">
+    <p>O texto é formatado e o .docx é gerado <strong>no seu navegador</strong>. Só saem daqui a URL a extrair e o arquivo que você mandar por e-mail, e os dois vão apenas para o seu próprio backend.</p>
+    <p class="mudo">Guarial <span id="versao"></span> · A4 · Arial 16 · justificado · espaçamento 12 pt · nº de página no rodapé</p>
+  </footer>
+
+  <!-- CONFIGURAÇÕES -->
+  <dialog id="dlgConfig" aria-labelledby="tituloConfig">
+    <form method="dialog" id="formConfig">
+      <h2 id="tituloConfig">Configurações</h2>
+      <p class="dica">Ficam salvas só neste navegador (localStorage). Nada disso vai para o GitHub.</p>
+
+      <label for="cfgUrl">URL do backend (implantação do Apps Script)</label>
+      <input type="url" id="cfgUrl" placeholder="https://script.google.com/macros/s/…/exec">
+
+      <label for="cfgChave">Chave de acesso</label>
+      <div class="linha">
+        <input type="password" id="cfgChave" autocomplete="off" placeholder="a mesma CHAVE_ACESSO das propriedades do script">
+        <button type="button" id="btnMostrarChave" class="btn btn-claro" aria-pressed="false">👁</button>
+      </div>
+
+      <label for="cfgEmailPadrao">E-mail de destino padrão</label>
+      <input type="email" id="cfgEmailPadrao" placeholder="seu.email@gmail.com">
+
+      <p id="resultadoTeste" class="mudo" aria-live="polite"></p>
+
+      <div class="linha fim">
+        <button type="button" id="btnTestarBackend" class="btn btn-claro">Testar conexão</button>
+        <button type="button" id="btnCancelarConfig" class="btn btn-claro">Cancelar</button>
+        <button type="button" id="btnSalvarConfig" class="btn btn-primario">Salvar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="avisos" class="avisos" aria-live="polite"></div>
+
+  <script src="assets/vendor/purify.min.js"></script>
+  <script src="assets/vendor/Readability.min.js"></script>
+  <script src="assets/vendor/docx.min.js"></script>
+  <script src="assets/guarial.js"></script>
+</body>
+</html>
