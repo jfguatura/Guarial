@@ -10,6 +10,7 @@ Formatação de texto em Arial 16, direto no navegador. Não precisa "acordar" s
 1. **Origem do texto:** cole uma URL de notícia/artigo e clique em *Extrair texto*. O conteúdo principal é extraído com o [Mozilla Readability](https://github.com/mozilla/readability), o mesmo motor que o bot do Telegram usa via `readabilipy`. Também dá para colar ou digitar o texto no editor.
 2. **Revisar e lapidar:** um editor que imita a folha do Word, com negrito, itálico, sublinhado, desfazer/refazer, *Unir linhas quebradas* (para texto copiado de PDF, inclusive palavras hifenizadas), *Remover vazios* e *Localizar e substituir*. O rascunho fica salvo no navegador.
 3. **Exportar:** *Baixar .docx*, *Compartilhar…* (no celular, manda direto para Gmail, WhatsApp, Drive etc.) ou *Enviar por e-mail*.
+4. **Tema claro/escuro:** o botão 🌓/🌙/☀️ no topo alterna entre *automático* (segue o sistema), *escuro* e *claro*. A escolha fica salva no navegador.
 
 O .docx sai igual ao do app antigo e do bot:
 - papel A4, margens de 3 cm nas laterais e 2,54 cm em cima e embaixo;
@@ -52,12 +53,23 @@ Sem o backend, a página já formata, edita, baixa e compartilha. O backend só 
    - copie a **URL do app da Web** (termina em `/exec`).
 6. Na página do Guarial, abra **⚙️ Configurações**, cole a URL e a chave, informe o e-mail padrão e clique em **Testar conexão** → **Salvar**.
 
+### Configurar outros dispositivos com QR code
+
+Depois de configurar um navegador (por exemplo, o do computador), não é preciso digitar URL e chave nos outros:
+
+1. No navegador já configurado, abra **⚙️ Configurações → 📱 Adicionar outro dispositivo → Mostrar QR code**.
+2. Aponte a câmera do celular/tablet para o QR code e abra o link.
+3. Confira o backend exibido e toque em **Configurar e testar**. Pronto.
+
+Como funciona: o link tem o formato `…/Guarial/#cfg=…`. Tudo depois do `#` **nunca é enviado a servidor nenhum** (nem ao GitHub); a página lê esse trecho, pede confirmação, salva no navegador e o apaga da barra de endereço na hora. O QR code é gerado no próprio navegador (biblioteca em `assets/vendor/qrcode.min.js`, sem serviço externo), some sozinho em 2 minutos ou ao fechar as configurações. **O QR code funciona como uma senha**: não fotografe nem compartilhe. Se vazar, troque a `CHAVE_ACESSO` no Apps Script e gere um QR novo.
+
 > Ao alterar o `Code.gs` depois, use **Implantar → Gerenciar implantações → ✏️ Editar → Versão: Nova versão** para a URL continuar a mesma.
 
 ## Segurança
 
 - **O texto não sai do navegador** para formatar ou gerar o .docx. Só saem a URL a extrair e o arquivo enviado por e-mail, e os dois vão para o **seu** Apps Script, que roda na **sua** conta Google e não grava nada.
 - **Nenhum segredo no GitHub:** a URL do backend e a chave ficam só no `localStorage` do navegador em que você configurou. A chave fica nas *Propriedades do script*, não no código.
+- **QR code / link de configuração:** a chave viaja só no trecho `#` do link (não chega a servidor nenhum), é apagada da barra de endereço assim que a página abre e só é salva depois que você confirma. Links com backend fora de `script.google.com/macros/s/…/exec` são recusados.
 - **Sem relé de spam:** o backend só envia para endereços em `DESTINATARIOS_PERMITIDOS`, só aceita anexo que seja um .docx (assinatura ZIP) e tem limite de 30 chamadas/minuto, além de bloqueio de 15 minutos após 10 chaves erradas.
 - **Páginas extraídas não executam código:** o HTML baixado é lido num documento inerte (`DOMParser`), e só o texto vai para o editor. O rascunho restaurado passa pelo DOMPurify, e a página tem Content-Security-Policy restritiva.
 - **Cuidado:** qualquer pessoa com a chave consegue usar o seu backend (dentro desses limites). Se ela vazar, troque o valor de `CHAVE_ACESSO` nas propriedades do script.

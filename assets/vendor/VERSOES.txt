@@ -2,9 +2,11 @@ Bibliotecas copiadas para o repositório (sem CDN, para não depender de terceir
 
 - docx 9.16.2            (https://github.com/dolanmiu/docx)          licença MIT  -> docx.min.js (build IIFE minificado)
 - @mozilla/readability 0.6.0 (https://github.com/mozilla/readability) licença Apache-2.0 -> Readability.min.js
+- qrcode-generator 2.0.4 (https://github.com/kazuhikoarase/qrcode-generator) licença MIT -> qrcode.min.js
 - DOMPurify 3.5.1        (https://github.com/cure53/DOMPurify)        licença Apache-2.0 / MPL-2.0 -> purify.min.js
 
 Para atualizar: npm i docx @mozilla/readability dompurify esbuild
   npx esbuild node_modules/docx/dist/index.iife.js --minify --outfile=docx.min.js
   npx esbuild node_modules/@mozilla/readability/Readability.js --minify --outfile=Readability.min.js
   cp node_modules/dompurify/dist/purify.min.js .
+  npm i qrcode-generator && npx esbuild node_modules/qrcode-generator/dist/qrcode.js --minify --outfile=qrcode.min.js

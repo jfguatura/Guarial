@@ -9,6 +9,7 @@
   <meta name="theme-color" content="#1f3a5f">
   <title>Guarial · Formatar Arial 16</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%93%9D%3C/text%3E%3C/svg%3E">
+  <script src="assets/tema.js"></script>
   <link rel="stylesheet" href="assets/guarial.css">
 </head>
 <body>
@@ -21,6 +22,7 @@
       </div>
     </div>
     <div class="topo-acoes">
+      <button type="button" id="btnTema" class="btn btn-claro" title="Tema: automático (segue o sistema)" aria-label="Alternar tema">🌓</button>
       <button type="button" id="btnNovo" class="btn btn-claro" title="Começar um documento em branco">Novo</button>
       <button type="button" id="btnConfig" class="btn btn-claro" title="Configurações do backend e do e-mail">⚙️<span class="rotulo"> Configurações</span></button>
     </div>
@@ -154,6 +156,39 @@
         <button type="button" id="btnCancelarConfig" class="btn btn-claro">Cancelar</button>
         <button type="button" id="btnSalvarConfig" class="btn btn-primario">Salvar</button>
       </div>
+
+      <hr>
+      <h3 class="subtitulo-dialogo">📱 Adicionar outro dispositivo</h3>
+      <p class="dica">Gera um QR code com a URL e a chave deste navegador. Aponte a câmera do celular, abra o link e confirme: pronto, sem digitar nada.</p>
+      <div class="linha">
+        <button type="button" id="btnGerarQr" class="btn btn-claro">Mostrar QR code</button>
+      </div>
+      <div id="areaQr" class="qr-area" hidden>
+        <div id="caixaQr" class="qr-caixa" role="img" aria-label="QR code de configuração do Guarial"></div>
+        <p class="alerta-seguranca">⚠️ Este QR code contém a sua chave. Não fotografe nem compartilhe. Ele some sozinho em <strong id="contagemQr">120</strong> s.</p>
+        <div class="linha">
+          <button type="button" id="btnCopiarLinkQr" class="btn btn-claro" title="Copia o link de configuração (contém a chave)">Copiar link</button>
+          <button type="button" id="btnOcultarQr" class="btn btn-claro">Ocultar agora</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- CONFIRMAÇÃO DE CONFIGURAÇÃO RECEBIDA POR QR CODE / LINK -->
+  <dialog id="dlgImportar" aria-labelledby="tituloImportar">
+    <form method="dialog">
+      <h2 id="tituloImportar">📱 Configurar este navegador?</h2>
+      <p class="dica">Este link traz a configuração do backend do Guarial. Só confirme se foi você quem gerou o QR code.</p>
+      <dl class="import-detalhes">
+        <dt>Backend</dt><dd id="importUrl"></dd>
+        <dt>Chave de acesso</dt><dd id="importChave"></dd>
+        <dt>E-mail padrão</dt><dd id="importEmail"></dd>
+      </dl>
+      <p id="importAvisoSubstituir" class="alerta-seguranca" hidden>Isto vai substituir a configuração que já existe neste navegador.</p>
+      <div class="linha fim">
+        <button type="button" id="btnImportarCancelar" class="btn btn-claro">Cancelar</button>
+        <button type="button" id="btnImportarConfirmar" class="btn btn-primario">Configurar e testar</button>
+      </div>
     </form>
   </dialog>
 
@@ -162,6 +197,7 @@
   <script src="assets/vendor/purify.min.js"></script>
   <script src="assets/vendor/Readability.min.js"></script>
   <script src="assets/vendor/docx.min.js"></script>
+  <script src="assets/vendor/qrcode.min.js"></script>
   <script src="assets/guarial.js"></script>
 </body>
 </html>
