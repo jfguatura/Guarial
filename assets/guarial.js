@@ -11,7 +11,7 @@
 (function () {
   'use strict';
 
-  const VERSAO = '2.0.0';
+  const VERSAO = '2.1.0';
 
   // ================================================================
   // CONFIGURAÇÃO DO DOCUMENTO (mesmos valores do app.py / formatador.py)
@@ -609,7 +609,7 @@
   // ================================================================
   async function chamarBackend(acao, dados = {}, { timeoutMs = 60000, cfg = Config.ler() } = {}) {
     if (!cfg.url) throw new Error('Backend não configurado. Abra ⚙️ Configurações e informe a URL do Apps Script.');
-    if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(cfg.url)) {
+    if (!RE_URL_BACKEND.test(cfg.url)) {
       throw new Error('A URL do backend deve ser a de uma implantação do Apps Script, terminando em /exec.');
     }
     if (!cfg.chave) throw new Error('Informe a chave de acesso em ⚙️ Configurações.');
@@ -826,6 +826,204 @@
   }
 
   // ================================================================
+  // ADICIONAR DISPOSITIVO (QR CODE / LINK DE CONFIGURAÇÃO)
+  //
+  // O link tem o formato  https://…/Guarial/#cfg=<base64url de {"v":1,"u":URL,"k":CHAVE,"e":EMAIL}>
+  // Tudo vai depois do "#": essa parte da URL NUNCA é enviada a servidor nenhum (nem ao GitHub),
+  // fica só no navegador. Ao abrir, a página lê, pede confirmação, salva e apaga o "#cfg=…" da barra.
+  // ================================================================
+  const RE_URL_BACKEND = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/;
+  const QR_SEGUNDOS = 120;
+  let qrTimer = null;
+  let qrLinkAtual = '';
+
+  function base64urlCodificar(texto) {
+    const bytes = new TextEncoder().encode(texto);
+    let bin = '';
+    for (const b of bytes) bin += String.fromCharCode(b);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function base64urlDecodificar(b64) {
+    const normal = b64.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b64.length + 3) % 4);
+    const bin = atob(normal);
+    return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+  }
+
+  function montarLinkDeConfiguracao(cfg) {
+    const pacote = { v: 1, u: cfg.url, k: cfg.chave };
+    if (cfg.emailPadrao) pacote.e = cfg.emailPadrao;
+    const base = location.origin + location.pathname; // sem ?query e sem #hash atuais
+    return `${base}#cfg=${base64urlCodificar(JSON.stringify(pacote))}`;
+  }
+
+  function mascararChave(chave) {
+    return chave.length <= 8 ? '••••' : `${chave.slice(0, 4)}••••••${chave.slice(-4)} (${chave.length} caracteres)`;
+  }
+
+  function ocultarQr(motivo) {
+    clearInterval(qrTimer);
+    qrTimer = null;
+    qrLinkAtual = '';
+    if (!$('areaQr').hidden) log.info(`QR code de configuração ocultado${motivo ? ' (' + motivo + ')' : ''}`);
+    $('caixaQr').replaceChildren(); // tira o QR (e a chave) do DOM
+    $('areaQr').hidden = true;
+    $('btnGerarQr').textContent = 'Mostrar QR code';
+  }
+
+  $('btnGerarQr').addEventListener('click', () => {
+    if (!$('areaQr').hidden) { ocultarQr('pelo botão'); return; }
+    const cfg = cfgDoFormulario();
+    if (!RE_URL_BACKEND.test(cfg.url) || cfg.chave.length < 16) {
+      aviso('Preencha (e de preferência teste) a URL do backend e a chave antes de gerar o QR code.', 'alerta', 7000);
+      log.warn('QR code não gerado: URL ou chave ausente/inválida', { urlValida: RE_URL_BACKEND.test(cfg.url), tamanhoChave: cfg.chave.length });
+      return;
+    }
+    if (typeof window.qrcode !== 'function') {
+      aviso('Biblioteca de QR code não carregou. Recarregue a página.', 'erro');
+      log.error('qrcode.min.js não carregou');
+      return;
+    }
+    const t0 = performance.now();
+    qrLinkAtual = montarLinkDeConfiguracao(cfg);
+    const qr = window.qrcode(0, 'M'); // versão automática, correção de erro média
+    qr.addData(qrLinkAtual, 'Byte');
+    qr.make();
+    // SVG gerado localmente pela biblioteca (nenhum serviço externo); sempre preto sobre branco
+    $('caixaQr').innerHTML = qr.createSvgTag({ cellSize: 4, margin: 4, scalable: true });
+    $('areaQr').hidden = false;
+    $('btnGerarQr').textContent = 'Ocultar QR code';
+    log.info('QR code de configuração gerado', {
+      tamanhoLink: qrLinkAtual.length, modulos: qr.getModuleCount(), ms: Math.round(performance.now() - t0),
+      chave: mascararChave(cfg.chave), email: cfg.emailPadrao || '(nenhum)',
+    });
+
+    let restante = QR_SEGUNDOS;
+    $('contagemQr').textContent = restante;
+    clearInterval(qrTimer);
+    qrTimer = setInterval(() => {
+      restante--;
+      $('contagemQr').textContent = restante;
+      if (restante <= 0) ocultarQr('tempo esgotado');
+    }, 1000);
+  });
+
+  $('btnOcultarQr').addEventListener('click', () => ocultarQr('pelo botão'));
+  $('btnCopiarLinkQr').addEventListener('click', async () => {
+    if (!qrLinkAtual) return;
+    try {
+      await navigator.clipboard.writeText(qrLinkAtual);
+      aviso('Link copiado. Ele contém a sua chave: envie só para você mesmo.', 'alerta', 7000);
+      log.info('Link de configuração copiado para a área de transferência');
+    } catch (e) {
+      aviso('Não foi possível copiar: ' + e.message, 'erro');
+      log.warn('Falha ao copiar link de configuração', e.message);
+    }
+  });
+  dlg.addEventListener('close', () => ocultarQr('configurações fechadas'));
+
+  // ---------- Receber a configuração (abrir o link do QR code) ----------
+  const dlgImportar = $('dlgImportar');
+  let configRecebida = null;
+
+  function limparHashDaBarra() {
+    try {
+      history.replaceState(null, '', location.pathname + location.search);
+      log.debug('Trecho #cfg= removido da barra de endereço e do histórico');
+    } catch (e) {
+      location.hash = '';
+      log.warn('history.replaceState falhou; hash limpo com location.hash', e.message);
+    }
+  }
+
+  function processarLinkDeConfiguracao() {
+    const hash = location.hash || '';
+    if (!hash.startsWith('#cfg=')) return;
+    log.info('Link de configuração detectado no endereço');
+    const bruto = hash.slice(5);
+    limparHashDaBarra(); // a chave sai da barra imediatamente, aceitando ou não
+
+    let pacote;
+    try {
+      pacote = JSON.parse(base64urlDecodificar(bruto));
+    } catch (e) {
+      log.error('Link de configuração corrompido', e.message);
+      aviso('O link de configuração está incompleto ou corrompido. Gere um novo QR code.', 'erro', 8000);
+      return;
+    }
+    const recebida = { url: String(pacote.u || '').trim(), chave: String(pacote.k || '').trim(), emailPadrao: String(pacote.e || '').trim() };
+    log.debug('Configuração recebida', { versao: pacote.v, url: recebida.url, chave: mascararChave(recebida.chave), email: recebida.emailPadrao || '(nenhum)' });
+
+    if (pacote.v !== 1 || !RE_URL_BACKEND.test(recebida.url) || recebida.chave.length < 16) {
+      log.error('Link de configuração inválido', { versao: pacote.v, urlValida: RE_URL_BACKEND.test(recebida.url), tamanhoChave: recebida.chave.length });
+      aviso('O link de configuração não é válido. Gere um novo QR code em ⚙️ Configurações.', 'erro', 8000);
+      return;
+    }
+
+    const atual = Config.ler();
+    if (atual.url === recebida.url && atual.chave === recebida.chave) {
+      log.info('Este navegador já tem exatamente essa configuração; nada a fazer');
+      aviso('Este navegador já estava configurado com esse backend. ✔', 'ok');
+      return;
+    }
+
+    configRecebida = recebida;
+    $('importUrl').textContent = recebida.url.replace(/^(https:\/\/script\.google\.com\/macros\/s\/)(.{6}).*(.{6}\/exec)$/, '$1$2…$3');
+    $('importChave').textContent = mascararChave(recebida.chave);
+    $('importEmail').textContent = recebida.emailPadrao || '(nenhum)';
+    $('importAvisoSubstituir').hidden = !atual.url;
+    if (typeof dlgImportar.showModal === 'function') dlgImportar.showModal(); else dlgImportar.setAttribute('open', '');
+  }
+
+  $('btnImportarCancelar').addEventListener('click', () => {
+    log.info('Configuração recebida descartada pelo usuário');
+    configRecebida = null;
+    dlgImportar.close();
+  });
+
+  $('btnImportarConfirmar').addEventListener('click', () => comBotaoOcupado($('btnImportarConfirmar'), async () => {
+    if (!configRecebida) { dlgImportar.close(); return; }
+    const cfg = configRecebida;
+    configRecebida = null;
+    Config.salvar(cfg);
+    if (cfg.emailPadrao) $('campoEmail').value = cfg.emailPadrao;
+    atualizarDicaEmail();
+    dlgImportar.close();
+    aviso('Configuração salva. Testando a conexão…');
+    try {
+      const r = await chamarBackend('ping', {}, { timeoutMs: 30000, cfg });
+      aviso(`✅ Este dispositivo está pronto. Backend v${r.versao}.`, 'ok', 6000);
+    } catch (e) {
+      log.error('Configuração salva, mas o teste falhou', e.message);
+      aviso('Configuração salva, mas o teste falhou: ' + e.message, 'erro', 9000);
+    }
+  }));
+
+  // ================================================================
+  // TEMA (claro / escuro / automático) — a lógica fica em assets/tema.js
+  // ================================================================
+  const ROTULOS_TEMA = {
+    auto: { icone: '🌓', texto: 'automático (segue o sistema)' },
+    escuro: { icone: '🌙', texto: 'escuro' },
+    claro: { icone: '☀️', texto: 'claro' },
+  };
+  function atualizarBotaoTema() {
+    if (!window.GuarialTema) return;
+    const pref = window.GuarialTema.preferencia();
+    const r = ROTULOS_TEMA[pref] || ROTULOS_TEMA.auto;
+    $('btnTema').textContent = r.icone;
+    $('btnTema').title = `Tema: ${r.texto}. Clique para trocar.`;
+  }
+  $('btnTema').addEventListener('click', () => {
+    if (!window.GuarialTema) { log.error('assets/tema.js não carregou'); return; }
+    const pref = window.GuarialTema.alternar();
+    atualizarBotaoTema();
+    const r = ROTULOS_TEMA[pref] || ROTULOS_TEMA.auto;
+    log.info(`Tema alterado para "${pref}" (aplicado: ${window.GuarialTema.atual()})`);
+    aviso(`${r.icone} Tema ${r.texto}`, 'info', 2500);
+  });
+  document.addEventListener('guarial:tema', (e) => log.debug('Tema aplicado', e.detail));
+
+  // ================================================================
   // NOVO DOCUMENTO / LOG
   // ================================================================
   $('btnNovo').addEventListener('click', () => {
@@ -859,8 +1057,8 @@
     try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e) { /* ignora */ }
 
     log.info(`Guarial v${VERSAO} iniciado`, { navegador: navigator.userAgent.slice(0, 120) });
-    log.debug('Bibliotecas', { docx: !!window.docx, Readability: !!window.Readability, DOMPurify: !!window.DOMPurify });
-    for (const [nome, ok] of [['docx.js', !!window.docx], ['Readability', !!window.Readability], ['DOMPurify', !!window.DOMPurify]]) {
+    log.debug('Bibliotecas', { docx: !!window.docx, Readability: !!window.Readability, DOMPurify: !!window.DOMPurify, qrcode: typeof window.qrcode === 'function', tema: !!window.GuarialTema });
+    for (const [nome, ok] of [['docx.js', !!window.docx], ['Readability', !!window.Readability], ['DOMPurify', !!window.DOMPurify], ['qrcode', typeof window.qrcode === 'function'], ['tema.js', !!window.GuarialTema]]) {
       if (!ok) { log.error(`Biblioteca ${nome} não carregou`); aviso(`Falha ao carregar ${nome}. Recarregue a página.`, 'erro', 10000); }
     }
 
@@ -883,6 +1081,12 @@
     atualizarPlaceholder();
     atualizarEstatisticas();
     atualizarNomeAutomatico();
+    atualizarBotaoTema();
+    if (window.GuarialTema) log.debug('Tema', { preferencia: window.GuarialTema.preferencia(), aplicado: window.GuarialTema.atual() });
+
+    // Link de configuração vindo do QR code (#cfg=…)
+    processarLinkDeConfiguracao();
+    window.addEventListener('hashchange', processarLinkDeConfiguracao);
 
     // Permite abrir já com uma URL: index.html?url=https://...
     const urlParam = new URLSearchParams(location.search).get('url');
