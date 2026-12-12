@@ -11,7 +11,7 @@
 (function () {
   'use strict';
 
-  const VERSAO = '2.1.0';
+  const VERSAO = '2.2.0';
 
   // ================================================================
   // CONFIGURAÇÃO DO DOCUMENTO (mesmos valores do app.py / formatador.py)
@@ -30,7 +30,7 @@
   const MIME_DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
   const LIMITE_EMAIL_BYTES = 10 * 1024 * 1024;
   const TAGS_DE_TEXTO = ['p', 'h2', 'h3', 'h4', 'li', 'blockquote'];
-  const LS = { config: 'guarial.config', rascunho: 'guarial.rascunho', fonte: 'guarial.fonte', logDetalhado: 'guarial.logDetalhado' };
+  const LS = { config: 'guarial.config', rascunho: 'guarial.rascunho', fonte: 'guarial.fonte', logDetalhado: 'guarial.logDetalhado', metadados: 'guarial.metadados' };
 
   const $ = (id) => document.getElementById(id);
 
@@ -134,19 +134,26 @@
     return String(d.getDate()).padStart(2, '0') + String(d.getMonth() + 1).padStart(2, '0') + d.getFullYear();
   }
 
-  /** Porte de sanitizar_titulo_arquivo() do formatador.py: nome seguro no Windows sem cortar palavras ao meio. */
+  /**
+   * Nome de arquivo "limpo": mantém só letras (inclusive acentuadas), números, espaço, hífen e sublinhado.
+   * Pontuação como ; , : ! ? ' " ( ) [ ] / \ & # % etc. vira espaço, para não dar problema
+   * em Windows, OneDrive, SharePoint, SEI, anexos de e-mail, WhatsApp…
+   * Corta em até maxLen caracteres sem partir palavras.
+   */
   function sanitizarTitulo(titulo, maxLen = DOC.limiteNome) {
     if (!titulo) return 'Artigo';
-    let limpo = titulo.replace(/[\x00-\x1f]+/g, ' ').trim();
-    limpo = limpo.replace(/\s*[\\/*?:"<>|]+\s*/g, (m) => (/^\s/.test(m) || /\s$/.test(m) ? ' - ' : '-'));
+    let limpo = String(titulo).normalize('NFC');
+    limpo = limpo.replace(/[–—]/g, '-');                    // travessões viram hífen
+    limpo = limpo.replace(/[^\p{L}\p{M}\p{N} _-]+/gu, ' ');  // tudo que não é letra/número/espaço/-/_ sai
     limpo = limpo.replace(/\s+/g, ' ');
-    limpo = limpo.replace(/(?:\s-\s)+(?:-\s)*/g, ' - ');
-    limpo = limpo.replace(/-{2,}/g, '-').replace(/^[\s.\-_]+|[\s.\-_]+$/g, '');
+    limpo = limpo.replace(/\s*-\s*(?:-\s*)+/g, ' - ');        // hífens repetidos
+    limpo = limpo.replace(/(^|\s)-(?=\s|$)/g, '$1-');
+    limpo = limpo.replace(/\s+-\s+/g, ' - ').replace(/^[\s\-_]+|[\s\-_]+$/g, '');
     if (!limpo) return 'Artigo';
     if (limpo.length > maxLen) {
       let corte = limpo.slice(0, maxLen);
       if (corte.includes(' ')) corte = corte.slice(0, corte.lastIndexOf(' '));
-      limpo = corte.replace(/^[\s.\-_]+|[\s.\-_]+$/g, '');
+      limpo = corte.replace(/^[\s\-_]+|[\s\-_]+$/g, '');
     }
     return limpo || 'Artigo';
   }
@@ -648,8 +655,21 @@
   }
 
   // ================================================================
-  // EXTRAÇÃO DE ARTIGO (Readability, igual ao bot do Telegram)
+  // EXTRAÇÃO DE ARTIGO
+  //
+  // 1. Limpa o HTML: tira legendas, mídia, menus e transforma links DENTRO de parágrafos em texto
+  //    (a Readability descarta parágrafos com muitos links: no G1 isso fazia sumir até o 1º parágrafo).
+  // 2. Mozilla Readability identifica o corpo da matéria.
+  // 3. Recuperação: percorre o corpo da matéria no HTML original, NA ORDEM, e traz de volta
+  //    parágrafos reais que a Readability deixou de fora.
+  // 4. Filtro de "lixo": chamadas ("Agora no g1", "Leia também"…), créditos de foto etc.
+  // 5. Metadados: subtítulo, autor, veículo e data (Readability + dados estruturados + meta tags).
   // ================================================================
+  const SELETOR_TEXTO = TAGS_DE_TEXTO.join(',');
+  const RE_CLASSE_LIXO = /related|recommend|newsletter|share|social|comment|(^|[\s_-])ads?([\s_-]|$)|banner|promo|leia-?tambem|veja-?tambem|saiba-?mais|outbrain|taboola|footer|header|(^|\s)nav|menu|breadcrumb|tags?-?list|byline|author|autor|publication-data|signature|media|caption|legenda|credit|credito/i;
+  const RE_TEXTO_LIXO = /^(agora no g1|assista( ao próximo)?|leia (também|mais)|veja (também|mais)|saiba mais|vídeos?( em alta)?:?$|publicidade$|continua (depois|após) (da )?publicidade|siga .{1,40} n[oa]s? |clique aqui|receba as notícias|📲|🔔|📱)/i;
+  const RE_CREDITO_FOTO = /—\s*Foto:|(^|\s)(Foto|Imagem|Crédito):\s*[^.]{0,80}$/i;
+
   function nomesDoSite(doc, url) {
     const nomes = [];
     for (const seletor of ['meta[property="og:site_name"]', 'meta[name="application-name"]']) {
@@ -674,40 +694,209 @@
     return normalizarEspacos(c.textContent || '');
   }
 
-  /** Porte de extrair_paragrafos_da_url() do formatador.py (a parte depois do download). */
-  function extrairParagrafosDoHtml(html, url) {
+  const chaveBloco = (s) => normalizarEspacos(s).slice(0, 60).toLowerCase();
+  const folhasDeTexto = (raiz) => [...raiz.querySelectorAll(SELETOR_TEXTO)].filter((t) => !t.querySelector(SELETOR_TEXTO));
+  const classeDe = (el) => (typeof el.className === 'string' ? el.className : '');
+
+  /** Cópia do documento sem mídia/menus e com os links de dentro do texto convertidos em texto simples. */
+  function prepararDocumento(doc) {
+    const c = doc.cloneNode(true);
+    let removidos = 0;
+    c.querySelectorAll('script,style,noscript,template,figcaption,figure,picture,video,audio,iframe,aside,nav,form,button,svg,dialog').forEach((e) => { e.remove(); removidos++; });
+    let links = 0;
+    c.querySelectorAll('p a, li a, blockquote a, h2 a, h3 a, h4 a').forEach((a) => { a.replaceWith(c.createTextNode(a.textContent)); links++; });
+    log.debug('Documento preparado para a extração', { elementosRemovidos: removidos, linksConvertidosEmTexto: links });
+    return c;
+  }
+
+  function ancestralComum(els) {
+    if (!els.length) return null;
+    let anc = els[0];
+    while (anc && !els.every((e) => anc.contains(e))) anc = anc.parentElement;
+    return anc;
+  }
+
+  function dentroDeLixo(el, limite) {
+    for (let e = el; e && e !== limite; e = e.parentElement) {
+      if (RE_CLASSE_LIXO.test(classeDe(e)) || RE_CLASSE_LIXO.test(e.id || '')) return true;
+    }
+    return false;
+  }
+
+  // ---------- Metadados ----------
+  function lerDadosEstruturados(doc) {
+    const itens = [];
+    for (const s of doc.querySelectorAll('script[type="application/ld+json"]')) {
+      try {
+        const j = JSON.parse(s.textContent);
+        for (const x of [].concat(j)) itens.push(...(x && x['@graph'] ? x['@graph'] : [x]));
+      } catch (e) { /* JSON-LD malformado: ignora */ }
+    }
+    return itens.find((x) => x && /Article|Posting|Report/i.test([].concat(x['@type'] || '').join(','))) || null;
+  }
+
+  function nomesDeAutores(valor) {
+    return [].concat(valor || []).map((a) => (typeof a === 'string' ? a : a && a.name)).filter((n) => n && !/^https?:/i.test(n));
+  }
+
+  function formatarData(bruta) {
+    if (!bruta) return '';
+    const d = new Date(bruta);
+    if (isNaN(d)) return normalizarEspacos(String(bruta)).slice(0, 40);
+    const dia = d.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+    const temHora = /T\d{2}:\d{2}/.test(String(bruta));
+    if (!temHora) return dia;
+    const hora = d.toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' }).replace(':', 'h');
+    return `${dia} às ${hora}`;
+  }
+
+  function extrairMetadados(doc, artigo, url, titulo) {
+    const meta = (...nomes) => {
+      for (const n of nomes) {
+        const v = doc.querySelector(`meta[property="${n}"],meta[name="${n}"],meta[itemprop="${n}"]`)?.getAttribute('content')?.trim();
+        if (v) return v;
+      }
+      return '';
+    };
+    const ld = lerDadosEstruturados(doc);
+    const fontes = {};
+
+    // Subtítulo (linha fina): elemento explícito → alternativeHeadline → description/og:description (= excerpt da Readability)
+    let subtitulo = textoDoElemento(doc.querySelector('[itemprop="alternativeHeadline"], h2.content-head__subtitle, .subtitle, .subtitulo, .linha-fina, .article-subtitle, .c-subtitle, header h2') || doc.createElement('i'));
+    fontes.subtitulo = subtitulo ? 'elemento da página' : '';
+    if (!subtitulo && ld && ld.alternativeHeadline) { subtitulo = normalizarEspacos(ld.alternativeHeadline); fontes.subtitulo = 'dados estruturados'; }
+    if (!subtitulo) { subtitulo = normalizarEspacos(meta('og:description', 'description', 'twitter:description') || ld?.description || ''); fontes.subtitulo = subtitulo ? 'meta description' : ''; }
+    if (subtitulo === titulo || subtitulo.length > 400) subtitulo = '';
+
+    // Autor: Readability → dados estruturados → meta → elemento "Por …"
+    let autor = normalizarEspacos(artigo?.byline || '');
+    fontes.autor = autor ? 'Readability' : '';
+    if (!autor && ld) { autor = nomesDeAutores(ld.author).join(', '); fontes.autor = autor ? 'dados estruturados' : ''; }
+    if (!autor) { const m = meta('author', 'article:author', 'parsely-author', 'sailthru.author'); if (m && !/^https?:/i.test(m)) { autor = m; fontes.autor = 'meta author'; } }
+    if (!autor) {
+      const el = doc.querySelector('[itemprop="author"], [rel="author"], .content-publication-data__from, [class*="byline"], [class*="author-name"], [class*="autor"], [class*="author"]');
+      const t = el ? textoDoElemento(el) : '';
+      if (t && t.length <= 160) { autor = t; fontes.autor = 'elemento da página'; }
+    }
+    if (autor && !/^por\s/i.test(autor)) autor = 'Por ' + autor;
+
+    // Veículo
+    const veiculo = normalizarEspacos(artigo?.siteName || meta('og:site_name', 'application-name') || ld?.publisher?.name || (() => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch (e) { return ''; } })());
+
+    // Data de publicação
+    let dataBruta = artigo?.publishedTime || ld?.datePublished || meta('article:published_time', 'datePublished', 'date', 'pubdate', 'publishdate', 'DC.date.issued');
+    fontes.data = artigo?.publishedTime ? 'Readability' : ld?.datePublished ? 'dados estruturados' : dataBruta ? 'meta' : '';
+    if (!dataBruta) {
+      const t = doc.querySelector('[itemprop="datePublished"], article time[datetime], time[datetime]');
+      dataBruta = t ? (t.getAttribute('datetime') || t.getAttribute('content') || '') : '';
+      fontes.data = dataBruta ? 'elemento <time>' : '';
+    }
+    const data = formatarData(dataBruta);
+
+    log.info('Metadados encontrados', { subtitulo: subtitulo ? subtitulo.slice(0, 60) + '…' : '(nenhum)', autor: autor || '(nenhum)', veiculo, data: data || '(nenhuma)', fontes });
+    return { subtitulo, autor, veiculo, data };
+  }
+
+  /**
+   * Extrai a matéria de um HTML. Devolve { titulo, subtitulo, autor, veiculo, data, blocos[] }.
+   * Os blocos já vêm limpos e na ordem do site (itens de lista com "• ").
+   */
+  function extrairArtigoDoHtml(html, url) {
     if (!window.Readability) throw new Error('Biblioteca Readability não carregou (assets/vendor/Readability.min.js).');
     const t0 = performance.now();
     // DOMParser cria um documento inerte: scripts da página NÃO são executados
     const docBruto = new DOMParser().parseFromString(html, 'text/html');
+    const base = prepararDocumento(docBruto);
 
-    const artigo = new Readability(docBruto.cloneNode(true), { charThreshold: 300 }).parse();
-    log.debug('Readability concluído', { temArtigo: !!artigo, titulo: artigo?.title, tamanhoConteudo: artigo?.content?.length, siteName: artigo?.siteName });
+    const artigo = new Readability(base.cloneNode(true), { charThreshold: 300 }).parse();
+    log.debug('Readability concluído', { temArtigo: !!artigo, titulo: artigo?.title, tamanhoConteudo: artigo?.content?.length, siteName: artigo?.siteName, byline: artigo?.byline, publishedTime: artigo?.publishedTime });
     const nomes = nomesDoSite(docBruto, url);
 
-    // 1. Título: Readability → <h1> → <title>
+    // Título: Readability → <h1> → <title>
     let titulo = (artigo?.title || '').trim();
     if (!titulo) titulo = textoDoElemento(docBruto.querySelector('h1') || docBruto.createElement('i'));
     if (!titulo && docBruto.title) titulo = docBruto.title.trim().split(/\s+[|\-–—]\s+/)[0].trim();
     titulo = removerNomeDoSite(normalizarEspacos(titulo), nomes);
 
-    const paragrafos = [];
-    if (titulo) paragrafos.push(titulo);
-
-    // 2. Parágrafos, subtítulos, itens de lista e citações — só blocos "folha"
+    // Blocos que a Readability escolheu
     const conteudo = new DOMParser().parseFromString(artigo?.content || '', 'text/html');
-    const seletor = TAGS_DE_TEXTO.join(',');
-    for (const tag of conteudo.body.querySelectorAll(seletor)) {
-      if (tag.querySelector(seletor)) continue;
-      let texto = textoDoElemento(tag);
-      if (!texto) continue;
-      if (tag.nodeName === 'LI' || tag.closest('li')) texto = '• ' + texto;
-      if (texto === titulo || (paragrafos.length && texto === paragrafos[paragrafos.length - 1])) continue;
-      paragrafos.push(texto);
+    const daReadability = folhasDeTexto(conteudo.body);
+    const chaves = new Set(daReadability.map((t) => chaveBloco(t.textContent)));
+
+    // Recuperação: acha o corpo da matéria no documento e percorre na ordem original
+    const casados = folhasDeTexto(base.body).filter((t) => chaves.has(chaveBloco(t.textContent)));
+    let corpo = ancestralComum(casados);
+    const artigoAncestral = corpo && corpo.closest('article,[itemprop="articleBody"]');
+    if (artigoAncestral && artigoAncestral !== base.body) corpo = artigoAncestral;
+    const usarRecuperacao = !!corpo && corpo !== base.body && corpo !== base.documentElement && casados.length >= 3;
+
+    const elementos = [];
+    const recuperados = [];
+    if (usarRecuperacao) {
+      for (const t of folhasDeTexto(corpo)) {
+        const txt = textoDoElemento(t);
+        if (!txt) continue;
+        if (chaves.has(chaveBloco(txt))) { elementos.push(t); continue; }
+        if (t.nodeName === 'P' && txt.length >= 80 && /[.!?:;"”)»]$/.test(txt) && !dentroDeLixo(t, corpo)) {
+          elementos.push(t);
+          recuperados.push(txt.slice(0, 60));
+        }
+      }
+    } else {
+      elementos.push(...daReadability);
     }
-    log.info(`Extração concluída: ${paragrafos.length} bloco(s) em ${Math.round(performance.now() - t0)} ms`, { titulo });
-    return paragrafos;
+
+    // Texto final, sem lixo e sem repetições
+    const blocos = [];
+    const descartados = [];
+    for (const t of elementos) {
+      let texto = textoDoElemento(t);
+      if (!texto) continue;
+      if (RE_TEXTO_LIXO.test(texto) || RE_CREDITO_FOTO.test(texto)) { descartados.push(texto.slice(0, 50)); continue; }
+      if (t.nodeName === 'LI' || t.closest('li')) texto = '• ' + texto;
+      if (texto === titulo || blocos[blocos.length - 1] === texto) continue;
+      blocos.push(texto);
+    }
+
+    const metadados = extrairMetadados(docBruto, artigo, url, titulo);
+    // Se o subtítulo também apareceu como 1º bloco do texto, não repete
+    if (metadados.subtitulo && blocos.length && chaveBloco(blocos[0]) === chaveBloco(metadados.subtitulo)) blocos.shift();
+
+    log.info(`Extração concluída: ${blocos.length} bloco(s) em ${Math.round(performance.now() - t0)} ms`, {
+      titulo, daReadability: daReadability.length, recuperacao: usarRecuperacao ? `${recuperados.length} parágrafo(s) recuperado(s)` : 'não aplicada',
+      corpo: corpo ? `${corpo.nodeName}.${classeDe(corpo).slice(0, 40)}` : null, descartadosComoLixo: descartados.length,
+    });
+    if (recuperados.length) log.debug('Parágrafos recuperados', recuperados);
+    if (descartados.length) log.debug('Blocos descartados (chamadas/créditos)', descartados);
+    return { titulo, ...metadados, blocos };
   }
+
+  /** Monta o HTML do editor: título, (subtítulo em itálico e linha de autoria), corpo. */
+  function htmlDoArtigo(a, incluirMetadados) {
+    const partes = [];
+    if (a.titulo) partes.push(`<p>${escaparHtml(a.titulo)}</p>`);
+    if (incluirMetadados) {
+      if (a.subtitulo) partes.push(`<p><i>${escaparHtml(a.subtitulo)}</i></p>`);
+      const linha = [a.autor, a.veiculo, a.data].filter(Boolean).join(' | ');
+      if (linha) partes.push(`<p>${escaparHtml(linha)}</p>`);
+    }
+    for (const b of a.blocos) partes.push(`<p>${escaparHtml(b)}</p>`);
+    return partes.join('');
+  }
+
+  /** Compatibilidade/testes: devolve só a lista de parágrafos em texto (título primeiro). */
+  function extrairParagrafosDoHtml(html, url, incluirMetadados = false) {
+    const a = extrairArtigoDoHtml(html, url);
+    const linha = [a.autor, a.veiculo, a.data].filter(Boolean).join(' | ');
+    return [a.titulo, ...(incluirMetadados ? [a.subtitulo, linha] : []), ...a.blocos].filter(Boolean);
+  }
+
+  const chkMetadados = $('chkMetadados');
+  chkMetadados.checked = lsGet(LS.metadados, true);
+  chkMetadados.addEventListener('change', () => {
+    lsSet(LS.metadados, chkMetadados.checked);
+    log.debug(`Incluir subtítulo/autor/veículo/data: ${chkMetadados.checked ? 'sim' : 'não'}`);
+  });
 
   $('formUrl').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -725,18 +914,18 @@
         aviso('Buscando a página…');
         const r = await chamarBackend('extrair', { url }, { timeoutMs: 45000 });
         log.debug(`HTML recebido: ${formatarBytes(r.html.length)}, charset ${r.charset}, HTTP ${r.status}`);
-        const paragrafos = extrairParagrafosDoHtml(r.html, url);
-        if (paragrafos.length < 2) {
-          log.warn('Pouco ou nenhum conteúdo extraído', { blocos: paragrafos.length });
+        const artigo = extrairArtigoDoHtml(r.html, url);
+        if (artigo.blocos.length < 1) {
+          log.warn('Pouco ou nenhum conteúdo extraído', { blocos: artigo.blocos.length });
           aviso('A página respondeu, mas não deu para extrair o texto (paywall, bloqueio anti-bot ou página só em JavaScript).', 'alerta', 8000);
-          if (!paragrafos.length) return;
+          if (!artigo.titulo) return;
         }
-        definirParagrafosTexto(paragrafos, 'extração de ' + url);
-        fonteAtual = { url, titulo: paragrafos[0] };
+        substituirConteudo(htmlDoArtigo(artigo, chkMetadados.checked), 'extração de ' + url);
+        fonteAtual = { url, titulo: artigo.titulo };
         lsSet(LS.fonte, fonteAtual);
         nomeEditadoManualmente = false;
         atualizarNomeAutomatico();
-        aviso(`Texto extraído: ${paragrafos.length} parágrafo(s). Revise abaixo.`, 'ok');
+        aviso(`Texto extraído: ${artigo.blocos.length} parágrafo(s). Revise abaixo.`, 'ok');
       } catch (err) {
         log.error('Falha na extração', err.message);
         aviso(err.message, 'erro', 8000);
@@ -1094,5 +1283,5 @@
   })();
 
   // Exposto só para testes/depuração no console: Guarial.extrairParagrafosDoHtml(html, url) etc.
-  window.Guarial = { VERSAO, extrairParagrafosDoHtml, lerParagrafos, gerarDocx, sanitizarTitulo, log: Log };
+  window.Guarial = { VERSAO, extrairParagrafosDoHtml, extrairArtigoDoHtml, htmlDoArtigo, lerParagrafos, gerarDocx, sanitizarTitulo, log: Log };
 })();
