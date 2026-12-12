@@ -8,6 +8,7 @@ Formatação de texto em Arial 16, direto no navegador. Não precisa "acordar" s
 ## O que faz
 
 1. **Origem do texto:** cole uma URL de notícia/artigo e clique em *Extrair texto*. O conteúdo principal é extraído com o [Mozilla Readability](https://github.com/mozilla/readability), o mesmo motor que o bot do Telegram usa via `readabilipy`. Também dá para colar ou digitar o texto no editor.
+   A extração corrige uma limitação da Readability, que descarta parágrafos com muitos links (no G1 chegavam a sumir 8 de 24, inclusive o primeiro). Ela também tira legendas, créditos de foto e chamadas ("Agora no g1", "Leia também"…). Com a opção **Incluir subtítulo, autor, veículo e data** ligada, entram abaixo do título o subtítulo (em itálico) e a linha `Por … | Veículo | dd/mm/aaaa às hh h mm`.
 2. **Revisar e lapidar:** um editor que imita a folha do Word, com negrito, itálico, sublinhado, desfazer/refazer, *Unir linhas quebradas* (para texto copiado de PDF, inclusive palavras hifenizadas), *Remover vazios* e *Localizar e substituir*. O rascunho fica salvo no navegador.
 3. **Exportar:** *Baixar .docx*, *Compartilhar…* (no celular, manda direto para Gmail, WhatsApp, Drive etc.) ou *Enviar por e-mail*.
 4. **Tema claro/escuro:** o botão 🌓/🌙/☀️ no topo alterna entre *automático* (segue o sistema), *escuro* e *claro*. A escolha fica salva no navegador.
@@ -17,7 +18,7 @@ O .docx sai igual ao do app antigo e do bot:
 - Arial 16, justificado, 12 pt antes e depois de cada parágrafo (o estilo padrão do documento também é Arial 16);
 - primeira linha (título) em negrito, e o negrito, itálico e sublinhado aplicados no editor são mantidos;
 - número de página no rodapé, à direita, em cinza;
-- nome do arquivo: `Título - DDMMAAAA.docx` (editável antes de exportar).
+- nome do arquivo: `Título - DDMMAAAA.docx` (editável antes de exportar), só com letras, números, espaço, hífen e sublinhado. `; , : ! ? " ( ) / & #`, emojis etc. são removidos para não dar problema no Windows, OneDrive, SEI ou em anexos.
 
 ## Como funciona (e por que não precisa de Python)
 
