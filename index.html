@@ -22,6 +22,7 @@
       </div>
     </div>
     <div class="topo-acoes">
+      <button type="button" id="btnAnalise" class="btn btn-claro" title="Análise da extração: o que a Readability trouxe e ignorou" aria-controls="painelAnalise" aria-expanded="false">🔬<span class="rotulo"> Análise</span><span id="contadorAnalise" class="contador" hidden></span></button>
       <button type="button" id="btnTema" class="btn btn-claro" title="Tema: automático (segue o sistema)" aria-label="Alternar tema">🌓</button>
       <button type="button" id="btnNovo" class="btn btn-claro" title="Começar um documento em branco">Novo</button>
       <button type="button" id="btnConfig" class="btn btn-claro" title="Configurações do backend e do e-mail">⚙️<span class="rotulo"> Configurações</span></button>
@@ -46,6 +47,21 @@
       <h2 id="tituloEditor"><span class="passo">2</span> Revisar e lapidar</h2>
 
       <div class="barra" role="toolbar" aria-label="Ferramentas do editor">
+        <div class="grupo grupo-formato" id="grupoFormatoDoc" title="Fonte e tamanho do documento inteiro (padrão: Arial 16)">
+          <span class="rotulo-grupo">Documento</span>
+          <label class="sr-only" for="selFonteDoc">Fonte do documento</label>
+          <select id="selFonteDoc" class="sel-ferr sel-fonte"></select>
+          <label class="sr-only" for="selTamDoc">Tamanho do documento</label>
+          <select id="selTamDoc" class="sel-ferr sel-tam"></select>
+          <button type="button" class="btn-ferr" id="btnFormatoPadrao" title="Voltar ao padrão Arial 16">↺</button>
+        </div>
+        <div class="grupo grupo-formato" title="Fonte e tamanho só do trecho selecionado">
+          <span class="rotulo-grupo">Trecho</span>
+          <label class="sr-only" for="selFonteTrecho">Fonte do trecho selecionado</label>
+          <select id="selFonteTrecho" class="sel-ferr sel-fonte"></select>
+          <label class="sr-only" for="selTamTrecho">Tamanho do trecho selecionado</label>
+          <select id="selTamTrecho" class="sel-ferr sel-tam"></select>
+        </div>
         <div class="grupo">
           <button type="button" class="btn-ferr" data-cmd="bold" title="Negrito (Ctrl+B)"><b>N</b></button>
           <button type="button" class="btn-ferr" data-cmd="italic" title="Itálico (Ctrl+I)"><i>I</i></button>
@@ -127,51 +143,139 @@
     </details>
   </main>
 
+  <!-- PAINEL LATERAL: ANÁLISE DA EXTRAÇÃO -->
+  <aside id="painelAnalise" class="painel-lateral" aria-labelledby="tituloAnalise" hidden>
+    <div class="painel-cabecalho">
+      <h2 id="tituloAnalise">🔬 Análise da extração</h2>
+      <button type="button" id="btnFecharAnalise" class="btn-ferr" aria-label="Fechar o painel">✕</button>
+    </div>
+    <div class="painel-corpo">
+      <p id="analiseVazia" class="dica">Extraia uma URL para ver aqui todos os blocos de texto da página: o que entrou no documento, o que ficou de fora e por quê. Marque ou desmarque e clique em <strong>Aplicar ao editor</strong>.</p>
+      <div id="analiseConteudo" hidden>
+        <p id="analiseResumo" class="mudo"></p>
+        <h3>Dados da matéria</h3>
+        <div id="analiseMeta" class="lista-meta"></div>
+        <h3>Blocos de texto</h3>
+        <div class="filtros" role="tablist">
+          <button type="button" class="filtro ativo" role="tab" data-filtro="incluidos">No documento <span></span></button>
+          <button type="button" class="filtro" role="tab" data-filtro="ignorados">Ignorados <span></span></button>
+          <button type="button" class="filtro" role="tab" data-filtro="todos">Página inteira <span></span></button>
+        </div>
+        <label class="sr-only" for="buscaAnalise">Filtrar blocos</label>
+        <input type="search" id="buscaAnalise" placeholder="Filtrar por texto ou classe…">
+        <details class="legenda-analise">
+          <summary>Como ler a pontuação</summary>
+          <p class="dica">Estimativa com a fórmula da Readability: 1 ponto + 1 por vírgula + 1 a cada 100 caracteres (até 3), descontada a proporção de texto em links. O <em>peso do bloco</em> (+25/−25) vem da classe do elemento pai: nomes como <code>content</code>/<code>article</code> ganham, e <code>share</code>/<code>related</code>/<code>media</code> perdem. A Readability escolhe o contêiner com mais pontos e depois limpa o que parece não ser texto.</p>
+        </details>
+        <div id="listaAnalise" class="lista-elementos"></div>
+      </div>
+    </div>
+    <div class="painel-rodape" id="analiseRodape" hidden>
+      <span id="analiseAlteracoes" class="mudo"></span>
+      <div class="linha">
+        <button type="button" id="btnAnaliseRestaurar" class="btn btn-claro">Seleção automática</button>
+        <button type="button" id="btnAnaliseAplicar" class="btn btn-primario">Aplicar ao editor</button>
+      </div>
+    </div>
+  </aside>
+
   <footer class="rodape">
-    <p>O texto é formatado e o .docx é gerado <strong>no seu navegador</strong>. Só saem daqui a URL a extrair e o arquivo que você mandar por e-mail, e os dois vão apenas para o seu próprio backend.</p>
-    <p class="mudo">Guarial <span id="versao"></span> · A4 · Arial 16 · justificado · espaçamento 12 pt · nº de página no rodapé</p>
+    <p>O texto é formatado e o .docx é gerado <strong>no seu navegador</strong>. Para o backend do Guarial vão só a URL a extrair e os arquivos que você exporta (para o e-mail e para a cópia de segurança no Drive do administrador).</p>
+    <p class="mudo">Guarial <span id="versao"></span> · A4 · fonte e tamanho ajustáveis (padrão Arial 16) · justificado · espaçamento 12 pt · nº de página no rodapé</p>
   </footer>
 
   <!-- CONFIGURAÇÕES -->
   <dialog id="dlgConfig" aria-labelledby="tituloConfig">
     <form method="dialog" id="formConfig">
-      <h2 id="tituloConfig">Configurações</h2>
-      <p class="dica">Ficam salvas só neste navegador (localStorage). Nada disso vai para o GitHub.</p>
-
-      <label for="cfgUrl">URL do backend (implantação do Apps Script)</label>
-      <input type="url" id="cfgUrl" placeholder="https://script.google.com/macros/s/…/exec">
-
-      <label for="cfgChave">Chave de acesso</label>
-      <div class="linha">
-        <input type="password" id="cfgChave" autocomplete="off" placeholder="a mesma CHAVE_ACESSO das propriedades do script">
-        <button type="button" id="btnMostrarChave" class="btn btn-claro" aria-pressed="false">👁</button>
+      <div class="dialogo-cabecalho">
+        <h2 id="tituloConfig">⚙️ Configurações</h2>
+        <button type="button" id="btnFecharConfig" class="btn-ferr" aria-label="Fechar">✕</button>
       </div>
+      <p class="dica">Tudo aqui fica salvo só neste navegador. Nada vai para o GitHub.</p>
+      <p id="papelAtual" class="papel" hidden></p>
 
-      <label for="cfgEmailPadrao">E-mail de destino padrão</label>
-      <input type="email" id="cfgEmailPadrao" placeholder="seu.email@gmail.com">
-
-      <p id="resultadoTeste" class="mudo" aria-live="polite"></p>
-
-      <div class="linha fim">
-        <button type="button" id="btnTestarBackend" class="btn btn-claro">Testar conexão</button>
-        <button type="button" id="btnCancelarConfig" class="btn btn-claro">Cancelar</button>
-        <button type="button" id="btnSalvarConfig" class="btn btn-primario">Salvar</button>
-      </div>
-
-      <hr>
-      <h3 class="subtitulo-dialogo">📱 Adicionar outro dispositivo</h3>
-      <p class="dica">Gera um QR code com a URL e a chave deste navegador. Aponte a câmera do celular, abra o link e confirme: pronto, sem digitar nada.</p>
-      <div class="linha">
-        <button type="button" id="btnGerarQr" class="btn btn-claro">Mostrar QR code</button>
-      </div>
-      <div id="areaQr" class="qr-area" hidden>
-        <div id="caixaQr" class="qr-caixa" role="img" aria-label="QR code de configuração do Guarial"></div>
-        <p class="alerta-seguranca">⚠️ Este QR code contém a sua chave. Não fotografe nem compartilhe. Ele some sozinho em <strong id="contagemQr">120</strong> s.</p>
+      <details class="secao" id="secConexao" open>
+        <summary>🔌 Conexão com o backend</summary>
+        <label for="cfgUrl">URL do backend (implantação do Apps Script)</label>
+        <input type="url" id="cfgUrl" placeholder="https://script.google.com/macros/s/…/exec">
+        <label for="cfgChave">Chave de acesso</label>
         <div class="linha">
-          <button type="button" id="btnCopiarLinkQr" class="btn btn-claro" title="Copia o link de configuração (contém a chave)">Copiar link</button>
-          <button type="button" id="btnOcultarQr" class="btn btn-claro">Ocultar agora</button>
+          <input type="password" id="cfgChave" autocomplete="off" placeholder="sua chave (do administrador ou do link de aprovação)">
+          <button type="button" id="btnMostrarChave" class="btn btn-claro" aria-pressed="false">👁</button>
         </div>
-      </div>
+        <label for="cfgEmailPadrao">E-mail de destino padrão</label>
+        <input type="email" id="cfgEmailPadrao" placeholder="seu.email@gmail.com">
+        <p id="resultadoTeste" class="mudo" aria-live="polite"></p>
+        <div class="linha fim">
+          <button type="button" id="btnTestarBackend" class="btn btn-claro">Testar conexão</button>
+          <button type="button" id="btnSalvarConfig" class="btn btn-primario">Salvar</button>
+        </div>
+      </details>
+
+      <details class="secao" id="secDispositivo">
+        <summary>📱 Adicionar outro dispositivo</summary>
+        <p class="dica">Gera um QR code com a URL e a <strong>sua</strong> chave. Aponte a câmera do celular, abra o link e confirme: pronto, sem digitar nada.</p>
+        <button type="button" id="btnGerarQr" class="btn btn-claro">Mostrar QR code</button>
+        <div id="areaQr" class="qr-area" hidden>
+          <div id="caixaQr" class="qr-caixa" role="img" aria-label="QR code de configuração do Guarial"></div>
+          <p class="alerta-seguranca">⚠️ Este QR code contém a sua chave. Não fotografe nem compartilhe. Ele some sozinho em <strong id="contagemQr">120</strong> s.</p>
+          <div class="linha">
+            <button type="button" id="btnCopiarLinkQr" class="btn btn-claro">Copiar link</button>
+            <button type="button" id="btnOcultarQr" class="btn btn-claro">Ocultar agora</button>
+          </div>
+        </div>
+      </details>
+
+      <details class="secao" id="secPedir">
+        <summary>🙋 Pedir acesso</summary>
+        <p class="dica">Não tem chave? Peça ao administrador. Se aprovar, você recebe por e-mail um link que configura este navegador sozinho. Para pedir, a URL do backend precisa estar preenchida acima (ela vem no link de convite).</p>
+        <label for="pedNome">Seu nome</label>
+        <input type="text" id="pedNome" maxlength="80" autocomplete="name">
+        <label for="pedEmail">Seu e-mail</label>
+        <input type="email" id="pedEmail" autocomplete="email">
+        <label for="pedMotivo">Para que vai usar (opcional)</label>
+        <input type="text" id="pedMotivo" maxlength="300">
+        <p class="dica">ℹ️ Com acesso aprovado, uma cópia de cada arquivo que você baixar, compartilhar ou enviar fica guardada no Google Drive do administrador.</p>
+        <p id="resultadoPedido" class="mudo" aria-live="polite"></p>
+        <div class="linha fim"><button type="button" id="btnPedirAcesso" class="btn btn-primario">Enviar pedido</button></div>
+      </details>
+
+      <details class="secao so-admin" id="secConvite" hidden>
+        <summary>✉️ Convidar alguém</summary>
+        <p class="dica">Gera um link/QR só com a URL do backend (<strong>sem</strong> a sua chave). A pessoa abre, preenche nome e e-mail e pede acesso; você aprova por e-mail ou aqui em Administração.</p>
+        <button type="button" id="btnGerarConvite" class="btn btn-claro">Mostrar convite</button>
+        <div id="areaConvite" class="qr-area" hidden>
+          <div id="caixaConvite" class="qr-caixa" role="img" aria-label="QR code de convite do Guarial"></div>
+          <div class="linha"><button type="button" id="btnCopiarConvite" class="btn btn-claro">Copiar link do convite</button></div>
+        </div>
+      </details>
+
+      <details class="secao so-admin" id="secAdmin" hidden>
+        <summary>🛡️ Administração</summary>
+        <div class="linha"><button type="button" id="btnAdminCarregar" class="btn btn-claro">↻ Atualizar</button><span id="adminInfo" class="mudo"></span></div>
+        <h3>Pedidos de acesso</h3>
+        <div id="adminPedidos" class="lista-admin"></div>
+        <h3>Pessoas com acesso</h3>
+        <div id="adminUsuarios" class="lista-admin"></div>
+        <h3>Destinatários liberados para envio</h3>
+        <p class="dica">Um e-mail por linha. Cada pessoa sempre pode enviar para o próprio e-mail; estes valem para todos.</p>
+        <label class="sr-only" for="adminDestinatarios">Destinatários liberados</label>
+        <textarea id="adminDestinatarios" rows="4" spellcheck="false"></textarea>
+        <div class="linha fim"><button type="button" id="btnAdminSalvarDest" class="btn btn-primario">Salvar destinatários</button></div>
+        <h3>Cópia de segurança</h3>
+        <label class="check"><input type="checkbox" id="adminBackupAtivo"> Guardar no Drive cópia de tudo que for baixado, compartilhado ou enviado</label>
+        <div class="linha">
+          <label for="adminBackupEmail" class="rotulo-inline">Resumo diário para</label>
+          <input type="email" id="adminBackupEmail">
+          <label for="adminBackupHora" class="rotulo-inline">às</label>
+          <input type="number" id="adminBackupHora" min="0" max="23" class="campo-hora"> <span class="mudo">h</span>
+        </div>
+        <p id="adminBackupLinks" class="dica"></p>
+        <div class="linha fim">
+          <button type="button" id="btnAdminResumo" class="btn btn-claro">Enviar resumo agora</button>
+          <button type="button" id="btnAdminSalvarBackup" class="btn btn-primario">Salvar backup</button>
+        </div>
+      </details>
     </form>
   </dialog>
 

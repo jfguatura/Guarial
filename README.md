@@ -2,90 +2,129 @@
 
 Formatação de texto em Arial 16, direto no navegador. Não precisa "acordar" servidor.
 
-- **Versão web (nova):** `https://jfguatura.github.io/Guarial/` (GitHub Pages, depois de ativar; veja abaixo)
+- **Versão web:** `https://jfguatura.github.io/Guarial/` (GitHub Pages)
 - Versão Streamlit (antiga, continua funcionando): https://guarial.streamlit.app/
 
 ## O que faz
 
-1. **Origem do texto:** cole uma URL de notícia/artigo e clique em *Extrair texto*. O conteúdo principal é extraído com o [Mozilla Readability](https://github.com/mozilla/readability), o mesmo motor que o bot do Telegram usa via `readabilipy`. Também dá para colar ou digitar o texto no editor.
-   A extração corrige uma limitação da Readability, que descarta parágrafos com muitos links (no G1 chegavam a sumir 8 de 24, inclusive o primeiro). Ela também tira legendas, créditos de foto e chamadas ("Agora no g1", "Leia também"…). Com a opção **Incluir subtítulo, autor, veículo e data** ligada, entram abaixo do título o subtítulo (em itálico) e a linha `Por … | Veículo | dd/mm/aaaa às hh h mm`.
-2. **Revisar e lapidar:** um editor que imita a folha do Word, com negrito, itálico, sublinhado, desfazer/refazer, *Unir linhas quebradas* (para texto copiado de PDF, inclusive palavras hifenizadas), *Remover vazios* e *Localizar e substituir*. O rascunho fica salvo no navegador.
-3. **Exportar:** *Baixar .docx*, *Compartilhar…* (no celular, manda direto para Gmail, WhatsApp, Drive etc.) ou *Enviar por e-mail*.
-4. **Tema claro/escuro:** o botão 🌓/🌙/☀️ no topo alterna entre *automático* (segue o sistema), *escuro* e *claro*. A escolha fica salva no navegador.
+1. **Origem do texto:** cole uma URL de notícia/artigo e clique em *Extrair texto*, ou cole/digite o texto direto no editor.
+   - O conteúdo principal é extraído com o [Mozilla Readability](https://github.com/mozilla/readability), o mesmo motor que o bot do Telegram usa via `readabilipy`.
+   - A extração corrige uma limitação da Readability, que descarta parágrafos com muitos links (no G1 chegavam a sumir 8 de 24, inclusive o primeiro).
+   - Ela também tira legendas, créditos de foto, barras de compartilhamento e chamadas ("Agora no g1", "Leia também"…).
+   - Com **Incluir subtítulo, autor, veículo e data** ligado, entram abaixo do título o subtítulo (em itálico) e a linha `Por … | Veículo | dd/mm/aaaa às hh h mm`.
+2. **🔬 Análise da extração (barra lateral):**
+   - Mostra **todos os blocos de texto da página**: o que entrou no documento, o que ficou de fora e **por quê** (removido na limpeza, chamada do site, crédito de foto, bloco de compartilhamento/relacionados, curto demais, fora do corpo da matéria…).
+   - Cada bloco traz uma amostra, o número de caracteres e vírgulas, a proporção de links, a pontuação estimada pela fórmula da Readability, o peso da classe e a classe do elemento.
+   - Mostra também os dados da matéria (título, subtítulo, autor, veículo, data) e **de onde** cada um veio.
+   - Você marca e desmarca blocos e dados e clica em **Aplicar ao editor**. **Seleção automática** volta ao original.
+3. **Revisar e lapidar:** um editor que imita a folha do Word, com:
+   - **Fonte e tamanho do documento** (padrão Arial 16; ↺ volta ao padrão);
+   - **Fonte e tamanho do trecho selecionado**, que valem sobre o padrão do documento;
+   - negrito, itálico, sublinhado, desfazer/refazer;
+   - *Unir linhas quebradas* (texto copiado de PDF, inclusive palavras hifenizadas), *Remover vazios* e *Localizar e substituir*.
+   
+   O rascunho, com as fontes, fica salvo no navegador.
+4. **Exportar:** *Baixar .docx*, *Compartilhar…* (no celular, manda direto para Gmail, WhatsApp, Drive etc.) ou *Enviar por e-mail*.
+5. **Cópia de segurança:** cada arquivo baixado, compartilhado ou enviado é guardado numa pasta do Google Drive do administrador, registrado numa planilha e listado num **resumo diário por e-mail**.
+6. **Tema claro/escuro:** 🌓/🌙/☀️ no topo (automático, escuro, claro).
 
-O .docx sai igual ao do app antigo e do bot:
+O .docx sai como no app antigo e no bot:
 - papel A4, margens de 3 cm nas laterais e 2,54 cm em cima e embaixo;
-- Arial 16, justificado, 12 pt antes e depois de cada parágrafo (o estilo padrão do documento também é Arial 16);
-- primeira linha (título) em negrito, e o negrito, itálico e sublinhado aplicados no editor são mantidos;
-- número de página no rodapé, à direita, em cinza;
-- nome do arquivo: `Título - DDMMAAAA.docx` (editável antes de exportar), só com letras, números, espaço, hífen e sublinhado. `; , : ! ? " ( ) / & #`, emojis etc. são removidos para não dar problema no Windows, OneDrive, SEI ou em anexos.
+- justificado, 12 pt antes e depois de cada parágrafo, título em negrito, número de página no rodapé;
+- fonte e tamanho do documento (padrão Arial 16; o estilo Normal do Word também fica assim) e as exceções de trecho;
+- negrito, itálico e sublinhado mantidos;
+- nome do arquivo: `Título - DDMMAAAA.docx` (editável), só com letras, números, espaço, hífen e sublinhado.
 
-## Como funciona (e por que não precisa de Python)
+## Como funciona
 
-| Parte | Onde roda | Por quê |
-|---|---|---|
-| Editor, extração do artigo (Readability) e geração do .docx ([docx.js](https://github.com/dolanmiu/docx)) | **No seu navegador** (GitHub Pages, site estático) | É tudo JavaScript, sem servidor para "acordar" |
-| Buscar o HTML de outro site | Backend no **Google Apps Script** (`backend/Code.gs`) | O navegador bloqueia ler páginas de outros domínios (CORS) |
-| Enviar o e-mail com o anexo | Backend no **Google Apps Script** | Um site estático não envia e-mail sozinho, e a credencial não pode ficar no código público |
+| Parte | Onde roda |
+|---|---|
+| Editor, extração (Readability), análise, geração do .docx ([docx.js](https://github.com/dolanmiu/docx)), QR codes | **No navegador** (GitHub Pages, site estático) |
+| Buscar o HTML de outro site, enviar e-mail, backup no Drive, pedidos de acesso, administração | **Google Apps Script** (`backend/Code.gs`), na conta Google do administrador |
 
-As bibliotecas estão copiadas em `assets/vendor/` (sem CDN). Versões e como atualizar estão em `assets/vendor/VERSOES.txt`.
+As bibliotecas estão copiadas em `assets/vendor/` (sem CDN). Versões em `assets/vendor/VERSOES.txt`.
 
 ## Publicar a página (GitHub Pages)
 
 1. No repositório: **Settings → Pages → Build and deployment → Source: Deploy from a branch**.
 2. Branch `main`, pasta `/ (root)` → **Save**.
-3. Em 1 a 2 minutos a página fica em `https://jfguatura.github.io/Guarial/`.
 
-Sem o backend, a página já formata, edita, baixa e compartilha. O backend só é necessário para **extrair de URL** e **enviar por e-mail**.
+## Backend (Google Apps Script)
 
-## Configurar o backend (Google Apps Script), uma vez
+### Primeira instalação
 
-1. Acesse https://script.google.com → **Novo projeto** → dê o nome `Guarial backend`.
-2. Apague o conteúdo de `Código.gs` e cole o conteúdo de [`backend/Code.gs`](backend/Code.gs). Salve.
-3. No seletor de funções, escolha **`configurarETestar`** e clique em **▶ Executar**. Autorize o acesso (envio de e-mail e acesso a URLs externas). Isso faz duas coisas:
-   - cria uma `CHAVE_ACESSO` aleatória;
-   - libera o seu próprio e-mail em `DESTINATARIOS_PERMITIDOS`.
-4. Em **⚙️ Configurações do projeto → Propriedades do script**:
-   - copie o valor de `CHAVE_ACESSO`;
-   - se quiser, acrescente outros destinos em `DESTINATARIOS_PERMITIDOS`, separados por vírgula.
-5. **Implantar → Nova implantação → ⚙️ Tipo: App da Web**:
+1. Acesse https://script.google.com → **Novo projeto** → nome `Guarial backend`.
+2. Apague o conteúdo de `Código.gs`, cole o de [`backend/Code.gs`](backend/Code.gs) e salve.
+3. Escolha a função **`configurarETestar`** → **▶ Executar** → autorize o que for pedido: e-mail, URLs externas, Drive, Planilhas e gatilhos. Ela:
+   - cria a `CHAVE_ACESSO` (a sua chave de administrador);
+   - cria a pasta **Guarial - backup** e a planilha **Guarial - registro** no seu Drive;
+   - agenda o resumo diário (20 h, para o seu e-mail).
+4. Em **⚙️ Configurações do projeto → Propriedades do script**, copie o valor de `CHAVE_ACESSO`.
+5. **Implantar → Nova implantação → ⚙️ App da Web**:
    - *Executar como:* **Eu**;
-   - *Quem pode acessar:* **Qualquer pessoa** (a proteção é a chave; sem ela o backend recusa tudo);
-   - copie a **URL do app da Web** (termina em `/exec`).
-6. Na página do Guarial, abra **⚙️ Configurações**, cole a URL e a chave, informe o e-mail padrão e clique em **Testar conexão** → **Salvar**.
+   - *Quem pode acessar:* **Qualquer pessoa**;
+   - copie a URL (termina em `/exec`).
+6. No Guarial: **⚙️ Configurações → 🔌 Conexão**, cole a URL e a chave, **Testar conexão** → **Salvar**.
 
-### Configurar outros dispositivos com QR code
+### Atualizar de uma versão anterior (2.x → 3.0)
 
-Depois de configurar um navegador (por exemplo, o do computador), não é preciso digitar URL e chave nos outros:
+1. No editor do Apps Script, substitua todo o código pelo novo `backend/Code.gs` e salve.
+2. Rode **`configurarETestar`** de novo e **autorize as novas permissões** (Drive, Planilhas e gatilhos). A chave atual e os destinatários são mantidos.
+3. **Implantar → Gerenciar implantações → ✏️ Editar → Versão: Nova versão → Implantar.** A URL continua a mesma.
 
-1. No navegador já configurado, abra **⚙️ Configurações → 📱 Adicionar outro dispositivo → Mostrar QR code**.
-2. Aponte a câmera do celular/tablet para o QR code e abra o link.
-3. Confira o backend exibido e toque em **Configurar e testar**. Pronto.
+Os navegadores já configurados continuam funcionando, sem refazer nada.
 
-Como funciona: o link tem o formato `…/Guarial/#cfg=…`. Tudo depois do `#` **nunca é enviado a servidor nenhum** (nem ao GitHub); a página lê esse trecho, pede confirmação, salva no navegador e o apaga da barra de endereço na hora. O QR code é gerado no próprio navegador (biblioteca em `assets/vendor/qrcode.min.js`, sem serviço externo), some sozinho em 2 minutos ou ao fechar as configurações. **O QR code funciona como uma senha**: não fotografe nem compartilhe. Se vazar, troque a `CHAVE_ACESSO` no Apps Script e gere um QR novo.
+## Acesso de outras pessoas
 
-> Ao alterar o `Code.gs` depois, use **Implantar → Gerenciar implantações → ✏️ Editar → Versão: Nova versão** para a URL continuar a mesma.
+1. **Convidar:** em **⚙️ Configurações → ✉️ Convidar alguém → Mostrar convite**, mande o QR ou o link. O convite tem **só a URL do backend, sem a sua chave**.
+2. **Pedir:** a pessoa abre o convite, preenche nome e e-mail e clica em **Enviar pedido**.
+3. **Aprovar:** você recebe um e-mail com **Abrir para aprovar ou recusar**. Também dá para decidir em **⚙️ Configurações → 🛡️ Administração**.
+4. **Usar:** ao aprovar, a pessoa recebe por e-mail um link que configura o Guarial sozinho, com uma **chave só dela**.
+
+Em **🛡️ Administração** você também:
+- vê quem tem acesso, desde quando e o último uso, e **revoga** com um clique;
+- define os **destinatários liberados para envio**, para todos. Cada pessoa sempre pode enviar para o próprio e-mail;
+- liga ou desliga o **backup**, muda o e-mail e a hora do **resumo diário**, abre a pasta e a planilha e manda um resumo na hora.
+
+Você é o administrador porque usa a `CHAVE_ACESSO`. As seções de convite e administração só aparecem para essa chave.
+
+## Configurar outros dispositivos com QR code
+
+**⚙️ Configurações → 📱 Adicionar outro dispositivo → Mostrar QR code.** Aponte a câmera do celular, abra o link e toque em **Configurar e testar**.
+
+O link (`…#cfg=…`) leva a **sua** chave:
+- o trecho depois do `#` nunca é enviado a servidor nenhum;
+- ele é apagado da barra de endereço assim que a página abre;
+- nada é salvo sem a sua confirmação;
+- o QR some em 2 minutos.
+
+Não fotografe nem compartilhe esse QR. Para outras pessoas, use o **convite**.
 
 ## Segurança
 
-- **O texto não sai do navegador** para formatar ou gerar o .docx. Só saem a URL a extrair e o arquivo enviado por e-mail, e os dois vão para o **seu** Apps Script, que roda na **sua** conta Google e não grava nada.
-- **Nenhum segredo no GitHub:** a URL do backend e a chave ficam só no `localStorage` do navegador em que você configurou. A chave fica nas *Propriedades do script*, não no código.
-- **QR code / link de configuração:** a chave viaja só no trecho `#` do link (não chega a servidor nenhum), é apagada da barra de endereço assim que a página abre e só é salva depois que você confirma. Links com backend fora de `script.google.com/macros/s/…/exec` são recusados.
-- **Sem relé de spam:** o backend só envia para endereços em `DESTINATARIOS_PERMITIDOS`, só aceita anexo que seja um .docx (assinatura ZIP) e tem limite de 30 chamadas/minuto, além de bloqueio de 15 minutos após 10 chaves erradas.
-- **Páginas extraídas não executam código:** o HTML baixado é lido num documento inerte (`DOMParser`), e só o texto vai para o editor. O rascunho restaurado passa pelo DOMPurify, e a página tem Content-Security-Policy restritiva.
-- **Cuidado:** qualquer pessoa com a chave consegue usar o seu backend (dentro desses limites). Se ela vazar, troque o valor de `CHAVE_ACESSO` nas propriedades do script.
-- Para conteúdo sigiloso, prefira **Baixar .docx** em vez do e-mail. O e-mail passa pela sua conta Google como qualquer outro.
+- **Formatação local:** o texto é formatado e o .docx é gerado **no navegador**. Para o backend vão só a URL a extrair e os arquivos exportados (para o e-mail e para o backup).
+- **Chaves:** a do administrador fica nas *Propriedades do script*. As das outras pessoas são guardadas só como **hash SHA-256**, então nem quem abre as propriedades vê a chave. Revogar invalida a chave na hora.
+- **Funções internas protegidas:** todas terminam com `_`. O Apps Script não permite chamá-las de fora; as poucas públicas fazem a própria verificação. A aprovação pelo link exige um token secreto, de uso único.
+- **Sem relé de spam:**
+  - e-mail só para os destinos liberados (ou o próprio e-mail de quem envia);
+  - anexo só se for um .docx;
+  - limite de chamadas por minuto e de pedidos de acesso por hora;
+  - bloqueio de 15 minutos após 10 chaves erradas.
+- **Páginas extraídas não executam código:** o HTML é lido num documento inerte, e o painel de análise mostra o texto da página como texto, nunca como HTML. O rascunho passa pelo DOMPurify, e a página tem Content-Security-Policy restritiva (sem estilo nem script inline).
+- **Privacidade do backup:** as cópias de **todas as pessoas com acesso** ficam no Drive do administrador. Isso é avisado na tela de pedido de acesso. Para conteúdo sigiloso, desligue o backup em Administração.
 
 ## Limites conhecidos
 
-- Sites com paywall rígido, bloqueio anti-robô ou conteúdo carregado só por JavaScript podem não ser extraídos. O pedido sai dos servidores do Google, como acontecia no bot a partir do seu PC.
-- Cota de e-mail do Google: cerca de 100 destinatários/dia em conta gratuita.
-- *Localizar e substituir* não encontra um termo que tenha formatação mudando no meio da palavra.
+- **Extração:** sites com paywall rígido, bloqueio anti-robô ou conteúdo carregado só por JavaScript podem não ser extraídos. Use o painel 🔬 para ver o que veio.
+- **Cota de e-mail:** cerca de 100 destinatários/dia (conta Google gratuita), somando envios, avisos de acesso e o resumo diário.
+- **Prévia das fontes:** depende de a fonte estar instalada no aparelho. No .docx, o nome da fonte é gravado do mesmo jeito.
+- **Localizar e substituir:** não encontra um termo cuja formatação muda no meio da palavra.
 
 ## Depuração
 
-O painel **🪵 Log de depuração**, no fim da página, mostra cada etapa (extração, geração, chamadas ao backend, tempos e erros), com opção de copiar. O mesmo log aparece no console do navegador (F12) com o prefixo `[Guarial]`. No backend, os logs ficam em **Execuções** no editor do Apps Script.
+- **Na página:** o painel **🪵 Log de depuração** registra cada etapa (extração, contagem por status, fontes, chamadas ao backend, backup, tempos e erros), com opção de copiar. O mesmo log aparece no console (F12) com o prefixo `[Guarial]`.
+- **No backend:** os logs ficam em **Execuções** no editor do Apps Script.
 
 ## Versão Streamlit (antiga)
 
-`app.py` + `requirements.txt` continuam no repositório e no Streamlit Cloud. Para rodar localmente: `pip install -r requirements.txt` e `streamlit run app.py`.
+`app.py` + `requirements.txt` continuam no repositório e no Streamlit Cloud: `pip install -r requirements.txt` e `streamlit run app.py`.

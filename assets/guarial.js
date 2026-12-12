@@ -11,7 +11,7 @@
 (function () {
   'use strict';
 
-  const VERSAO = '2.2.0';
+  const VERSAO = '3.0.0';
 
   // ================================================================
   // CONFIGURAÇÃO DO DOCUMENTO (mesmos valores do app.py / formatador.py)
@@ -27,6 +27,24 @@
     margemLateral: 1699,             // 1,18"
     limiteNome: 100,
   };
+  // Fontes oferecidas (id curto → nome no Word + pilha CSS para a prévia). O padrão continua Arial 16.
+  const FONTES = [
+    { id: 'arial', nome: 'Arial' },
+    { id: 'calibri', nome: 'Calibri' },
+    { id: 'cambria', nome: 'Cambria' },
+    { id: 'courier', nome: 'Courier New' },
+    { id: 'garamond', nome: 'Garamond' },
+    { id: 'georgia', nome: 'Georgia' },
+    { id: 'segoe', nome: 'Segoe UI' },
+    { id: 'tahoma', nome: 'Tahoma' },
+    { id: 'times', nome: 'Times New Roman' },
+    { id: 'verdana', nome: 'Verdana' },
+  ];
+  const FONTE_POR_ID = Object.fromEntries(FONTES.map((f) => [f.id, f]));
+  const TAMANHOS = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 32, 36];
+  const PADRAO_DOC = { fonte: 'arial', tamanho: 16 };
+  const RE_CLASSE_FORMATO = /^(f-[a-z]+|t-\d+)$/;
+
   const MIME_DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
   const LIMITE_EMAIL_BYTES = 10 * 1024 * 1024;
   const TAGS_DE_TEXTO = ['p', 'h2', 'h3', 'h4', 'li', 'blockquote'];
@@ -117,6 +135,7 @@
     pilha.appendChild(el);
     while (pilha.children.length > 3) pilha.firstChild.remove(); // no máximo 3 avisos na tela
     setTimeout(() => el.remove(), ms);
+    return el;
   }
 
   async function comBotaoOcupado(botao, fn) {
@@ -162,8 +181,8 @@
   // CONFIGURAÇÕES (só no localStorage deste navegador)
   // ================================================================
   const Config = {
-    ler() { return Object.assign({ url: '', chave: '', emailPadrao: '' }, lsGet(LS.config, {})); },
-    salvar(cfg) { lsSet(LS.config, cfg); log.info('Configurações salvas', { url: cfg.url ? cfg.url.slice(0, 60) + '…' : '(vazia)', temChave: !!cfg.chave, emailPadrao: cfg.emailPadrao || '(vazio)' }); },
+    ler() { return Object.assign({ url: '', chave: '', emailPadrao: '', papel: '', nome: '', emailUsuario: '' }, lsGet(LS.config, {})); },
+    salvar(cfg) { lsSet(LS.config, cfg); log.info('Configurações salvas', { url: cfg.url ? cfg.url.slice(0, 60) + '…' : '(vazia)', temChave: !!cfg.chave, emailPadrao: cfg.emailPadrao || '(vazio)', papel: cfg.papel || '(desconhecido)' }); },
   };
 
   // ================================================================
@@ -237,6 +256,13 @@
         if (nome === 'B' || nome === 'STRONG') f.negrito = true;
         if (nome === 'I' || nome === 'EM') f.italico = true;
         if (nome === 'U') f.sublinhado = true;
+        // Fonte/tamanho do trecho: <span class="f-times t-12">
+        if (no.classList) {
+          for (const c of no.classList) {
+            if (c.startsWith('f-') && FONTE_POR_ID[c.slice(2)]) f.fonte = c.slice(2);
+            else if (/^t-\d+$/.test(c)) f.tamanho = Number(c.slice(2));
+          }
+        }
         const st = no.style;
         if (st) {
           if (st.fontWeight === 'bold' || Number(st.fontWeight) >= 600) f.negrito = true;
@@ -244,14 +270,15 @@
           if ((st.textDecorationLine || st.textDecoration || '').includes('underline')) f.sublinhado = true;
         }
         for (const filho of no.childNodes) percorrer(filho, f);
-      })(bloco, { negrito: false, italico: false, sublinhado: false });
+      })(bloco, { negrito: false, italico: false, sublinhado: false, fonte: null, tamanho: null });
 
       for (const trechos of partes) {
         // Junta trechos com a mesma formatação e apara espaços nas pontas do parágrafo
         const junto = [];
         for (const t of trechos) {
           const ult = junto[junto.length - 1];
-          if (ult && ult.negrito === t.negrito && ult.italico === t.italico && ult.sublinhado === t.sublinhado) ult.texto += t.texto;
+          if (ult && ult.negrito === t.negrito && ult.italico === t.italico && ult.sublinhado === t.sublinhado &&
+              ult.fonte === t.fonte && ult.tamanho === t.tamanho) ult.texto += t.texto;
           else junto.push({ ...t });
         }
         if (junto.length) {
@@ -327,6 +354,101 @@
   editor.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') { e.preventDefault(); alternarLocalizar(true); }
   });
+
+  // ---------- Fonte e tamanho ----------
+  // Documento: vale para o texto todo (prévia + .docx). Trecho: exceção no trecho selecionado.
+  // Para respeitar a CSP (sem style inline vindo de HTML), a prévia usa classes: f-<fonte> e t-<tamanho>.
+  let formatoDoc = { ...PADRAO_DOC };
+
+  function preencherSeletores() {
+    const opcoesFonte = FONTES.map((f) => `<option value="${f.id}">${escaparHtml(f.nome)}</option>`).join('');
+    const opcoesTam = TAMANHOS.map((t) => `<option value="${t}">${t}</option>`).join('');
+    $('selFonteDoc').innerHTML = opcoesFonte;
+    $('selTamDoc').innerHTML = opcoesTam;
+    $('selFonteTrecho').innerHTML = '<option value="">Fonte…</option>' + opcoesFonte;
+    $('selTamTrecho').innerHTML = '<option value="">Tam.…</option>' + opcoesTam;
+  }
+
+  function definirFormatoDoc(formato, motivo) {
+    const fonte = FONTE_POR_ID[formato && formato.fonte] ? formato.fonte : PADRAO_DOC.fonte;
+    const tamanho = TAMANHOS.includes(Number(formato && formato.tamanho)) ? Number(formato.tamanho) : PADRAO_DOC.tamanho;
+    formatoDoc = { fonte, tamanho };
+    for (const c of [...editor.classList]) if (/^doc-(f|t)-/.test(c)) editor.classList.remove(c);
+    editor.classList.add('doc-f-' + fonte, 'doc-t-' + tamanho);
+    $('selFonteDoc').value = fonte;
+    $('selTamDoc').value = String(tamanho);
+    const ehPadrao = fonte === PADRAO_DOC.fonte && tamanho === PADRAO_DOC.tamanho;
+    $('grupoFormatoDoc').classList.toggle('alterado', !ehPadrao);
+    log.info(`Formato do documento: ${FONTE_POR_ID[fonte].nome} ${tamanho}${ehPadrao ? ' (padrão)' : ''}${motivo ? ' — ' + motivo : ''}`);
+  }
+
+  $('selFonteDoc').addEventListener('change', () => { definirFormatoDoc({ ...formatoDoc, fonte: $('selFonteDoc').value }, 'escolhido na barra'); aposMudanca(); });
+  $('selTamDoc').addEventListener('change', () => { definirFormatoDoc({ ...formatoDoc, tamanho: Number($('selTamDoc').value) }, 'escolhido na barra'); aposMudanca(); });
+  $('btnFormatoPadrao').addEventListener('click', () => { definirFormatoDoc(PADRAO_DOC, 'voltou ao padrão'); aposMudanca(); aviso('Documento de volta ao padrão Arial 16.', 'ok', 2500); });
+
+  /** Guarda/recupera a seleção do editor (os <select> roubam o foco). */
+  let ultimaSelecao = null;
+  document.addEventListener('selectionchange', () => {
+    const sel = window.getSelection();
+    if (sel.rangeCount && editor.contains(sel.anchorNode) && !sel.isCollapsed) ultimaSelecao = sel.getRangeAt(0).cloneRange();
+  });
+
+  function aplicarNoTrecho(tipo, valor) {
+    if (!valor) return;
+    const sel = window.getSelection();
+    if (ultimaSelecao && (!sel.rangeCount || !editor.contains(sel.anchorNode) || sel.isCollapsed)) {
+      sel.removeAllRanges();
+      sel.addRange(ultimaSelecao);
+    }
+    if (!sel.rangeCount || sel.isCollapsed || !editor.contains(sel.anchorNode)) {
+      aviso('Selecione um trecho do texto antes de escolher a fonte ou o tamanho do trecho.', 'alerta');
+      log.debug(`Fonte/tamanho do trecho ignorado: nada selecionado (${tipo}=${valor})`);
+      return;
+    }
+    editor.focus();
+    try { document.execCommand('styleWithCSS', false, false); } catch (e) { /* ignora */ }
+    // O navegador marca o trecho com <font>; depois trocamos por <span class="…"> (compatível com a CSP e com o .docx)
+    const marca = tipo === 'fonte' ? 'guarial-marca' : '7';
+    document.execCommand(tipo === 'fonte' ? 'fontName' : 'fontSize', false, marca);
+    const seletor = tipo === 'fonte' ? 'font[face="guarial-marca"]' : 'font[size="7"]';
+    const classe = tipo === 'fonte' ? 'f-' + valor : 't-' + valor;
+    const prefixo = tipo === 'fonte' ? 'f-' : 't-';
+    let trechos = 0;
+    editor.querySelectorAll(seletor).forEach((font) => {
+      const span = document.createElement('span');
+      span.className = classe;
+      while (font.firstChild) span.appendChild(font.firstChild);
+      font.replaceWith(span);
+      // Dentro do trecho, a escolha nova vale sobre escolhas antigas do mesmo tipo
+      span.querySelectorAll('span').forEach((s) => {
+        for (const c of [...s.classList]) if (c.startsWith(prefixo)) s.classList.remove(c);
+        if (!s.classList.length) s.replaceWith(...s.childNodes);
+      });
+      trechos++;
+    });
+    log.info(`Trecho formatado: ${tipo === 'fonte' ? FONTE_POR_ID[valor].nome : valor + ' pt'} (${trechos} parte(s))`);
+    aposMudanca();
+  }
+
+  for (const [id, tipo] of [['selFonteTrecho', 'fonte'], ['selTamTrecho', 'tamanho']]) {
+    $(id).addEventListener('change', () => {
+      aplicarNoTrecho(tipo, $(id).value);
+      $(id).value = '';
+    });
+  }
+
+  /** Só deixa passar as tags de formatação e as classes de fonte/tamanho do próprio Guarial. */
+  function sanitizarHtmlDoEditor(html) {
+    const limpo = window.DOMPurify.sanitize(html, { ALLOWED_TAGS: ['p', 'b', 'strong', 'i', 'em', 'u', 'br', 'span'], ALLOWED_ATTR: ['class'] });
+    const tmp = document.createElement('div');
+    tmp.innerHTML = limpo;
+    tmp.querySelectorAll('[class]').forEach((el) => {
+      const ok = [...el.classList].filter((c) => RE_CLASSE_FORMATO.test(c) && (c.startsWith('t-') ? TAMANHOS.includes(Number(c.slice(2))) : FONTE_POR_ID[c.slice(2)]));
+      if (ok.length) el.className = ok.join(' '); else el.removeAttribute('class');
+    });
+    tmp.querySelectorAll('span:not([class])').forEach((s) => s.replaceWith(...s.childNodes));
+    return tmp.innerHTML;
+  }
 
   // ---------- Barra de ferramentas ----------
   document.querySelectorAll('.btn-ferr[data-cmd]').forEach((btn) => {
@@ -451,14 +573,18 @@
   });
 
   // ---------- Depois de qualquer mudança ----------
-  const salvarRascunho = debounce(() => {
+  const salvarRascunhoAgora = () => {
     const html = editor.innerHTML;
     if (editorVazio()) { lsDel(LS.rascunho); $('estadoRascunho').textContent = ''; return; }
-    if (lsSet(LS.rascunho, { html, salvoEm: Date.now() })) {
+    if (lsSet(LS.rascunho, { html, formato: formatoDoc, salvoEm: Date.now() })) {
       $('estadoRascunho').textContent = 'Rascunho salvo neste navegador às ' + new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
       log.debug(`Rascunho salvo (${formatarBytes(html.length)})`);
     }
-  }, 800);
+  };
+  const salvarRascunho = debounce(salvarRascunhoAgora, 800);
+  // Ao fechar/recarregar a página, grava na hora (o salvamento normal espera 800 ms sem digitação)
+  window.addEventListener('pagehide', () => salvarRascunhoAgora());
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') salvarRascunhoAgora(); });
 
   function aposMudanca() {
     atualizarPlaceholder();
@@ -513,14 +639,18 @@
     if (!paras.length) throw new Error('O documento está vazio.');
     const { Document, Packer, Paragraph, TextRun, AlignmentType, Footer, PageNumber } = window.docx;
     const t0 = performance.now();
+    const fonteDoc = FONTE_POR_ID[formatoDoc.fonte].nome;
+    const tamDoc = formatoDoc.tamanho * 2; // meios-pontos
+    const excecoes = paras.flat().filter((t) => t.fonte || t.tamanho).length;
+    log.debug('Formato do documento', { fonte: fonteDoc, tamanho: formatoDoc.tamanho, trechosComFonteOuTamanhoProprio: excecoes });
 
     const paragrafos = paras.map((trechos, i) => new Paragraph({
       alignment: AlignmentType.JUSTIFIED,
       spacing: { before: DOC.espacoAntesDepoisTwips, after: DOC.espacoAntesDepoisTwips, line: 240 },
       children: trechos.map((t) => new TextRun({
         text: t.texto,
-        font: DOC.fonte,
-        size: DOC.tamanhoMeiosPontos,
+        font: t.fonte ? FONTE_POR_ID[t.fonte].nome : fonteDoc,
+        size: t.tamanho ? t.tamanho * 2 : tamDoc,
         bold: i === 0 ? true : t.negrito || undefined,   // primeira linha = título em negrito
         italics: t.italico || undefined,
         underline: t.sublinhado ? {} : undefined,
@@ -533,7 +663,7 @@
       styles: {
         default: {
           document: {
-            run: { font: DOC.fonte, size: DOC.tamanhoMeiosPontos }, // estilo Normal em Arial 16: o que for digitado depois no Word sai igual
+            run: { font: fonteDoc, size: tamDoc }, // estilo Normal = fonte do documento: o que for digitado depois no Word sai igual
           },
         },
       },
@@ -549,7 +679,7 @@
             children: [new Paragraph({
               alignment: AlignmentType.RIGHT,
               spacing: { before: 0, after: 0 },
-              children: [new TextRun({ children: [PageNumber.CURRENT], font: DOC.fonte, size: DOC.tamanhoRodapeMeiosPontos, color: DOC.corRodape })],
+              children: [new TextRun({ children: [PageNumber.CURRENT], font: fonteDoc, size: DOC.tamanhoRodapeMeiosPontos, color: DOC.corRodape })],
             })],
           }),
         },
@@ -559,7 +689,7 @@
 
     const blob = await Packer.toBlob(doc);
     const nome = nomeFinal();
-    log.info(`DOCX gerado: "${nome}"`, { paragrafos: paras.length, tamanho: formatarBytes(blob.size), ms: Math.round(performance.now() - t0) });
+    log.info(`DOCX gerado: "${nome}"`, { fonte: `${fonteDoc} ${formatoDoc.tamanho}`, paragrafos: paras.length, tamanho: formatarBytes(blob.size), ms: Math.round(performance.now() - t0) });
     return { blob, nome, titulo: textoDoParagrafo(paras[0]) };
   }
 
@@ -579,6 +709,7 @@
       const { blob, nome } = await gerarDocx();
       baixarBlob(blob, nome);
       aviso(`Arquivo gerado: ${nome}`, 'ok');
+      enviarBackup(blob, nome, 'download'); // em segundo plano
     } catch (e) {
       log.error('Falha ao gerar/baixar o .docx', e.message);
       aviso(e.message, 'erro', 7000);
@@ -604,6 +735,7 @@
       const arquivo = new File([blob], nome, { type: MIME_DOCX });
       await navigator.share({ files: [arquivo], title: titulo });
       log.info('Arquivo entregue ao menu de compartilhamento do sistema');
+      enviarBackup(blob, nome, 'compartilhar'); // em segundo plano
     } catch (e) {
       if (e.name === 'AbortError') { log.debug('Compartilhamento cancelado pelo usuário'); return; }
       log.error('Falha ao compartilhar', e.message);
@@ -614,12 +746,12 @@
   // ================================================================
   // BACKEND (Google Apps Script)
   // ================================================================
-  async function chamarBackend(acao, dados = {}, { timeoutMs = 60000, cfg = Config.ler() } = {}) {
+  async function chamarBackend(acao, dados = {}, { timeoutMs = 60000, cfg = Config.ler(), semChave = false } = {}) {
     if (!cfg.url) throw new Error('Backend não configurado. Abra ⚙️ Configurações e informe a URL do Apps Script.');
     if (!RE_URL_BACKEND.test(cfg.url)) {
       throw new Error('A URL do backend deve ser a de uma implantação do Apps Script, terminando em /exec.');
     }
-    if (!cfg.chave) throw new Error('Informe a chave de acesso em ⚙️ Configurações.');
+    if (!cfg.chave && !semChave) throw new Error('Informe a chave de acesso em ⚙️ Configurações (ou peça acesso lá).');
 
     const controle = new AbortController();
     const timer = setTimeout(() => controle.abort(), timeoutMs);
@@ -667,7 +799,9 @@
   // ================================================================
   const SELETOR_TEXTO = TAGS_DE_TEXTO.join(',');
   const RE_CLASSE_LIXO = /related|recommend|newsletter|share|social|comment|(^|[\s_-])ads?([\s_-]|$)|banner|promo|leia-?tambem|veja-?tambem|saiba-?mais|outbrain|taboola|footer|header|(^|\s)nav|menu|breadcrumb|tags?-?list|byline|author|autor|publication-data|signature|media|caption|legenda|credit|credito/i;
-  const RE_TEXTO_LIXO = /^(agora no g1|assista( ao próximo)?|leia (também|mais)|veja (também|mais)|saiba mais|vídeos?( em alta)?:?$|publicidade$|continua (depois|após) (da )?publicidade|siga .{1,40} n[oa]s? |clique aqui|receba as notícias|📲|🔔|📱)/i;
+  // Sinais fortes (palavra inteira na classe/id): valem até para o que a Readability escolheu
+  const RE_CLASSE_LIXO_FORTE = /(^|[\s_-])(share|sharing|compartilh\w*|social|related|relacionad\w*|newsletter|outbrain|taboola|comments?|comentarios?|breadcrumbs?|recommend\w*|leia-?tambem|veja-?tambem)([\s_-]|$)/i;
+  const RE_TEXTO_LIXO = /^(agora no \S+$|compartilh(e|ar)\b|(siga|acompanhe) .{1,40} n[oa]s? (redes|whatsapp|telegram|instagram)|agora no g1|assista( ao próximo)?|leia (também|mais)|veja (também|mais)|saiba mais|vídeos?( em alta)?:?$|publicidade$|continua (depois|após) (da )?publicidade|siga .{1,40} n[oa]s? |clique aqui|receba as notícias|📲|🔔|📱)/i;
   const RE_CREDITO_FOTO = /—\s*Foto:|(^|\s)(Foto|Imagem|Crédito):\s*[^.]{0,80}$/i;
 
   function nomesDoSite(doc, url) {
@@ -714,6 +848,13 @@
     let anc = els[0];
     while (anc && !els.every((e) => anc.contains(e))) anc = anc.parentElement;
     return anc;
+  }
+
+  function dentroDeLixoForte(el, limite) {
+    for (let e = el; e && e !== limite; e = e.parentElement) {
+      if (RE_CLASSE_LIXO_FORTE.test(classeDe(e)) || RE_CLASSE_LIXO_FORTE.test(e.id || '')) return true;
+    }
+    return false;
   }
 
   function dentroDeLixo(el, limite) {
@@ -793,94 +934,194 @@
     }
     const data = formatarData(dataBruta);
 
+    fontes.veiculo = artigo?.siteName ? 'Readability' : meta('og:site_name', 'application-name') ? 'meta og:site_name' : ld?.publisher?.name ? 'dados estruturados' : 'endereço do site';
     log.info('Metadados encontrados', { subtitulo: subtitulo ? subtitulo.slice(0, 60) + '…' : '(nenhum)', autor: autor || '(nenhum)', veiculo, data: data || '(nenhuma)', fontes });
-    return { subtitulo, autor, veiculo, data };
+    return { subtitulo, autor, veiculo, data, fontes };
+  }
+
+  // ---------- Pontuação no estilo da Readability (para o painel de análise) ----------
+  // A Readability não expõe as notas internas; o painel mostra uma estimativa com a mesma fórmula:
+  // 1 + nº de vírgulas + 1 a cada 100 caracteres (máx. 3), descontada a proporção de links,
+  // e o "peso" (+25/−25) que a classe/id do bloco pai recebe.
+  const RE_PESO_POSITIVO = /article|body|content|entry|hentry|h-entry|main|page|pagination|post|text|blog|story/i;
+  const RE_PESO_NEGATIVO = /-ad-|hidden|^hid$| hid$| hid |^hid |banner|combx|comment|com-|contact|footer|gdpr|masthead|media|meta|outbrain|promo|related|scroll|share|shoutbox|sidebar|skyscraper|sponsor|shopping|tags|widget/i;
+
+  const STATUS = {
+    readability: { rotulo: 'Incluído pela Readability', incluido: true, css: 'st-ok' },
+    recuperado: { rotulo: 'Recuperado: a Readability tinha descartado', incluido: true, css: 'st-rec' },
+    extra: { rotulo: 'Incluído pela Readability (bloco reconstruído)', incluido: true, css: 'st-ok' },
+    limpeza: { rotulo: 'Removido na limpeza: legenda, figura, menu, formulário…', incluido: false, css: 'st-fora' },
+    'texto-lixo': { rotulo: 'Chamada do site ("Leia também", "Agora no g1"…)', incluido: false, css: 'st-lixo' },
+    'credito-foto': { rotulo: 'Crédito ou legenda de foto', incluido: false, css: 'st-lixo' },
+    'classe-lixo': { rotulo: 'Dentro de bloco de autoria/compartilhamento/relacionados', incluido: false, css: 'st-lixo' },
+    curto: { rotulo: 'No corpo da matéria, mas curto ou sem pontuação final', incluido: false, css: 'st-curto' },
+    duplicado: { rotulo: 'Repetido (título, subtítulo ou bloco anterior)', incluido: false, css: 'st-lixo' },
+    fora: { rotulo: 'Fora do corpo da matéria', incluido: false, css: 'st-fora' },
+  };
+
+  function pesoDaClasse(el) {
+    if (!el) return 0;
+    const s = `${classeDe(el)} ${el.id || ''}`;
+    let p = 0;
+    if (RE_PESO_NEGATIVO.test(s)) p -= 25;
+    if (RE_PESO_POSITIVO.test(s)) p += 25;
+    return p;
+  }
+
+  function descreverClasse(el) {
+    for (let e = el, k = 0; e && k < 3; e = e.parentElement, k++) {
+      const c = classeDe(e).trim();
+      if (c || e.id) return `${e === el ? '' : '↑ '}${e.nodeName.toLowerCase()}${e.id ? '#' + e.id : ''}${c ? '.' + c.split(/\s+/).slice(0, 3).join('.') : ''}`;
+    }
+    return el.nodeName.toLowerCase();
+  }
+
+  function medirElemento(el) {
+    const texto = textoDoElemento(el);
+    const len = texto.length;
+    const textoLinks = [...el.querySelectorAll('a')].reduce((s, a) => s + normalizarEspacos(a.textContent).length, 0);
+    const densidade = len ? Math.min(1, textoLinks / len) : 0;
+    const virgulas = (texto.match(/,/g) || []).length;
+    const bruta = len >= 25 ? 1 + virgulas + Math.min(Math.floor(len / 100), 3) : 0;
+    return { texto, len, virgulas, densidade, pontuacao: Math.round(bruta * (1 - densidade) * 10) / 10, peso: pesoDaClasse(el.parentElement) };
   }
 
   /**
-   * Extrai a matéria de um HTML. Devolve { titulo, subtitulo, autor, veiculo, data, blocos[] }.
-   * Os blocos já vêm limpos e na ordem do site (itens de lista com "• ").
+   * Extrai a matéria de um HTML.
+   * Devolve { titulo, subtitulo, autor, veiculo, data, fontesMeta, blocos[], analise }.
+   * `analise.itens` traz TODOS os blocos de texto da página, na ordem, com status/motivo e métricas.
    */
   function extrairArtigoDoHtml(html, url) {
     if (!window.Readability) throw new Error('Biblioteca Readability não carregou (assets/vendor/Readability.min.js).');
     const t0 = performance.now();
     // DOMParser cria um documento inerte: scripts da página NÃO são executados
     const docBruto = new DOMParser().parseFromString(html, 'text/html');
-    const base = prepararDocumento(docBruto);
+
+    // Cópia "leve" (sem scripts/estilos) com um número em cada elemento, para rastrear o que acontece com cada um
+    const leve = docBruto.cloneNode(true);
+    leve.querySelectorAll('script,style,noscript,template').forEach((e) => e.remove());
+    let n = 0;
+    for (const el of leve.body ? leve.body.querySelectorAll('*') : []) el.setAttribute('data-n', String(++n));
+    const leafLeve = folhasDeTexto(leve.body || leve.documentElement);
+    const itens = [];
+    for (const el of leafLeve) {
+      const m = medirElemento(el);
+      if (!m.texto) continue;
+      itens.push({ id: el.getAttribute('data-n'), tag: el.nodeName, li: el.nodeName === 'LI' || !!el.parentElement?.closest('li'), classe: descreverClasse(el), ...m, status: null });
+    }
+    const porId = new Map(itens.map((i) => [i.id, i]));
+    const levePorId = new Map(leafLeve.map((el) => [el.getAttribute('data-n'), el]));
+
+    const base = prepararDocumento(leve);
+    const basePorId = new Map([...base.querySelectorAll('[data-n]')].map((el) => [el.getAttribute('data-n'), el]));
 
     const artigo = new Readability(base.cloneNode(true), { charThreshold: 300 }).parse();
-    log.debug('Readability concluído', { temArtigo: !!artigo, titulo: artigo?.title, tamanhoConteudo: artigo?.content?.length, siteName: artigo?.siteName, byline: artigo?.byline, publishedTime: artigo?.publishedTime });
+    log.debug('Readability concluído', { temArtigo: !!artigo, titulo: artigo?.title, tamanhoConteudo: artigo?.content?.length, siteName: artigo?.siteName, byline: artigo?.byline, publishedTime: artigo?.publishedTime, elementosNaPagina: n, blocosDeTexto: itens.length });
     const nomes = nomesDoSite(docBruto, url);
 
     // Título: Readability → <h1> → <title>
     let titulo = (artigo?.title || '').trim();
-    if (!titulo) titulo = textoDoElemento(docBruto.querySelector('h1') || docBruto.createElement('i'));
-    if (!titulo && docBruto.title) titulo = docBruto.title.trim().split(/\s+[|\-–—]\s+/)[0].trim();
+    let fonteTitulo = titulo ? 'Readability' : '';
+    if (!titulo) { titulo = textoDoElemento(docBruto.querySelector('h1') || docBruto.createElement('i')); fonteTitulo = titulo ? '<h1>' : ''; }
+    if (!titulo && docBruto.title) { titulo = docBruto.title.trim().split(/\s+[|\-–—]\s+/)[0].trim(); fonteTitulo = '<title>'; }
     titulo = removerNomeDoSite(normalizarEspacos(titulo), nomes);
 
-    // Blocos que a Readability escolheu
+    // Blocos que a Readability escolheu → ids
     const conteudo = new DOMParser().parseFromString(artigo?.content || '', 'text/html');
-    const daReadability = folhasDeTexto(conteudo.body);
-    const chaves = new Set(daReadability.map((t) => chaveBloco(t.textContent)));
+    const chaveParaId = new Map();
+    for (const i of itens) if (!chaveParaId.has(chaveBloco(i.texto))) chaveParaId.set(chaveBloco(i.texto), i.id);
+    const idsReadability = new Set();
+    const extras = []; // blocos que a Readability reconstruiu (ex.: <div> virou <p>) e que não existem como folha no original
+    let ultimoId = null;
+    for (const t of folhasDeTexto(conteudo.body)) {
+      const txt = textoDoElemento(t);
+      if (!txt) continue;
+      const id = t.getAttribute('data-n') || chaveParaId.get(chaveBloco(txt));
+      if (id && porId.has(id)) { idsReadability.add(id); ultimoId = id; } else extras.push({ depoisDe: ultimoId, texto: txt, tag: t.nodeName });
+    }
 
-    // Recuperação: acha o corpo da matéria no documento e percorre na ordem original
-    const casados = folhasDeTexto(base.body).filter((t) => chaves.has(chaveBloco(t.textContent)));
+    // Corpo da matéria: ancestral comum do que a Readability escolheu (ou o <article> que o contém)
+    const casados = [...idsReadability].map((id) => basePorId.get(id)).filter(Boolean);
     let corpo = ancestralComum(casados);
     const artigoAncestral = corpo && corpo.closest('article,[itemprop="articleBody"]');
     if (artigoAncestral && artigoAncestral !== base.body) corpo = artigoAncestral;
     const usarRecuperacao = !!corpo && corpo !== base.body && corpo !== base.documentElement && casados.length >= 3;
+    const corpoLeve = corpo && corpo.getAttribute && levePorIdQualquer(leve, corpo.getAttribute('data-n'));
 
-    const elementos = [];
-    const recuperados = [];
-    if (usarRecuperacao) {
-      for (const t of folhasDeTexto(corpo)) {
-        const txt = textoDoElemento(t);
-        if (!txt) continue;
-        if (chaves.has(chaveBloco(txt))) { elementos.push(t); continue; }
-        if (t.nodeName === 'P' && txt.length >= 80 && /[.!?:;"”)»]$/.test(txt) && !dentroDeLixo(t, corpo)) {
-          elementos.push(t);
-          recuperados.push(txt.slice(0, 60));
-        }
+    // Status de cada bloco
+    for (const i of itens) {
+      const el = basePorId.get(i.id);
+      const elLeve = levePorId.get(i.id);
+      i.noCorpo = !!(corpoLeve && elLeve && corpoLeve.contains(elLeve));
+      if (!el) i.status = 'limpeza';
+      else if (idsReadability.has(i.id)) i.status = 'readability';
+      else if (usarRecuperacao && corpo.contains(el)) {
+        if (dentroDeLixo(el, corpo)) i.status = 'classe-lixo';
+        else if (el.nodeName === 'P' && i.len >= 80 && /[.!?:;"”)»]$/.test(i.texto)) i.status = 'recuperado';
+        else i.status = 'curto';
+      } else i.status = 'fora';
+      if (STATUS[i.status].incluido) {
+        if (el && usarRecuperacao && corpo.contains(el) && dentroDeLixoForte(el, corpo)) i.status = 'classe-lixo';
+        else if (RE_TEXTO_LIXO.test(i.texto)) i.status = 'texto-lixo';
+        else if (RE_CREDITO_FOTO.test(i.texto)) i.status = 'credito-foto';
       }
-    } else {
-      elementos.push(...daReadability);
     }
+    // Blocos reconstruídos pela Readability entram logo depois do bloco anterior conhecido
+    extras.forEach((x, k) => {
+      const m = { texto: x.texto, len: x.texto.length, virgulas: (x.texto.match(/,/g) || []).length, densidade: 0, peso: 0 };
+      m.pontuacao = m.len >= 25 ? 1 + m.virgulas + Math.min(Math.floor(m.len / 100), 3) : 0;
+      const item = { id: 'r' + (k + 1), tag: x.tag, li: x.tag === 'LI', classe: '(reconstruído pela Readability)', ...m, status: 'extra', noCorpo: true };
+      const pos = x.depoisDe ? itens.findIndex((i) => i.id === x.depoisDe) + 1 : itens.findIndex((i) => i.noCorpo);
+      itens.splice(pos > 0 ? pos : itens.length, 0, item);
+    });
 
-    // Texto final, sem lixo e sem repetições
-    const blocos = [];
-    const descartados = [];
-    for (const t of elementos) {
-      let texto = textoDoElemento(t);
-      if (!texto) continue;
-      if (RE_TEXTO_LIXO.test(texto) || RE_CREDITO_FOTO.test(texto)) { descartados.push(texto.slice(0, 50)); continue; }
-      if (t.nodeName === 'LI' || t.closest('li')) texto = '• ' + texto;
-      if (texto === titulo || blocos[blocos.length - 1] === texto) continue;
-      blocos.push(texto);
+    // Texto final de cada bloco, títulos e repetições
+    let anterior = null;
+    for (const i of itens) {
+      i.textoFinal = i.li ? '• ' + i.texto : i.texto;
+      if (STATUS[i.status].incluido) {
+        if (i.texto === titulo || i.textoFinal === anterior) i.status = 'duplicado';
+        else anterior = i.textoFinal;
+      }
+      i.incluidoAuto = STATUS[i.status].incluido;
     }
 
     const metadados = extrairMetadados(docBruto, artigo, url, titulo);
-    // Se o subtítulo também apareceu como 1º bloco do texto, não repete
-    if (metadados.subtitulo && blocos.length && chaveBloco(blocos[0]) === chaveBloco(metadados.subtitulo)) blocos.shift();
+    const primeiro = itens.find((i) => i.incluidoAuto);
+    if (metadados.subtitulo && primeiro && chaveBloco(primeiro.texto) === chaveBloco(metadados.subtitulo)) {
+      primeiro.status = 'duplicado';
+      primeiro.incluidoAuto = false;
+    }
+    const blocos = itens.filter((i) => i.incluidoAuto).map((i) => i.textoFinal);
 
+    const contagem = {};
+    for (const i of itens) contagem[i.status] = (contagem[i.status] || 0) + 1;
     log.info(`Extração concluída: ${blocos.length} bloco(s) em ${Math.round(performance.now() - t0)} ms`, {
-      titulo, daReadability: daReadability.length, recuperacao: usarRecuperacao ? `${recuperados.length} parágrafo(s) recuperado(s)` : 'não aplicada',
-      corpo: corpo ? `${corpo.nodeName}.${classeDe(corpo).slice(0, 40)}` : null, descartadosComoLixo: descartados.length,
+      titulo, blocosNaPagina: itens.length, porStatus: contagem,
+      corpo: corpo ? `${corpo.nodeName}.${classeDe(corpo).slice(0, 40)}` : null, recuperacao: usarRecuperacao,
     });
-    if (recuperados.length) log.debug('Parágrafos recuperados', recuperados);
-    if (descartados.length) log.debug('Blocos descartados (chamadas/créditos)', descartados);
-    return { titulo, ...metadados, blocos };
+    return {
+      titulo, ...metadados, fontesMeta: { titulo: fonteTitulo, ...metadados.fontes }, blocos,
+      analise: { url, itens, contagem, corpo: corpo ? descreverClasse(corpo) : '(não identificado)', recuperacao: usarRecuperacao },
+    };
   }
 
-  /** Monta o HTML do editor: título, (subtítulo em itálico e linha de autoria), corpo. */
-  function htmlDoArtigo(a, incluirMetadados) {
+  function levePorIdQualquer(doc, id) {
+    return id ? doc.querySelector(`[data-n="${id}"]`) : null;
+  }
+
+  /**
+   * Monta o HTML do editor: título, subtítulo (itálico), linha de autoria e corpo.
+   * `meta` pode ser true/false (todos os metadados) ou { subtitulo, autor, veiculo, data } com true/false para cada um.
+   */
+  function htmlDoArtigo(a, meta, blocos = a.blocos) {
+    const quer = (campo) => (typeof meta === 'object' && meta ? !!meta[campo] : !!meta);
     const partes = [];
     if (a.titulo) partes.push(`<p>${escaparHtml(a.titulo)}</p>`);
-    if (incluirMetadados) {
-      if (a.subtitulo) partes.push(`<p><i>${escaparHtml(a.subtitulo)}</i></p>`);
-      const linha = [a.autor, a.veiculo, a.data].filter(Boolean).join(' | ');
-      if (linha) partes.push(`<p>${escaparHtml(linha)}</p>`);
-    }
-    for (const b of a.blocos) partes.push(`<p>${escaparHtml(b)}</p>`);
+    if (a.subtitulo && quer('subtitulo')) partes.push(`<p><i>${escaparHtml(a.subtitulo)}</i></p>`);
+    const linha = [quer('autor') && a.autor, quer('veiculo') && a.veiculo, quer('data') && a.data].filter(Boolean).join(' | ');
+    if (linha) partes.push(`<p>${escaparHtml(linha)}</p>`);
+    for (const b of blocos) partes.push(`<p>${escaparHtml(b)}</p>`);
     return partes.join('');
   }
 
@@ -898,6 +1139,178 @@
     log.debug(`Incluir subtítulo/autor/veículo/data: ${chkMetadados.checked ? 'sim' : 'não'}`);
   });
 
+  // ================================================================
+  // PAINEL DE ANÁLISE DA EXTRAÇÃO (barra lateral)
+  // ================================================================
+  let analise = null; // { artigo, selecao: Map(id → bool), meta: {subtitulo, autor, veiculo, data}, htmlAplicado }
+  let filtroAnalise = 'incluidos';
+  const painel = $('painelAnalise');
+
+  function abrirPainel(abrir) {
+    const mostrar = abrir ?? painel.hidden;
+    painel.hidden = !mostrar;
+    document.body.classList.toggle('com-painel', mostrar);
+    $('btnAnalise').classList.toggle('ativo', mostrar);
+    $('btnAnalise').setAttribute('aria-expanded', String(mostrar));
+    if (mostrar) renderizarAnalise();
+    log.debug(`Painel de análise ${mostrar ? 'aberto' : 'fechado'}`);
+  }
+  $('btnAnalise').addEventListener('click', () => abrirPainel());
+  $('btnFecharAnalise').addEventListener('click', () => abrirPainel(false));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !painel.hidden && !document.querySelector('dialog[open]')) abrirPainel(false); });
+
+  function iniciarAnalise(artigo, metaPadrao) {
+    const selecao = new Map(artigo.analise.itens.map((i) => [i.id, i.incluidoAuto]));
+    const meta = {};
+    for (const c of ['subtitulo', 'autor', 'veiculo', 'data']) meta[c] = !!artigo[c] && metaPadrao;
+    analise = { artigo, selecao, meta, htmlAplicado: null };
+    $('contadorAnalise').textContent = String(artigo.blocos.length);
+    $('contadorAnalise').hidden = false;
+    if (!painel.hidden) renderizarAnalise();
+  }
+
+  function blocosSelecionados() {
+    const out = [];
+    for (const i of analise.artigo.analise.itens) {
+      if (!analise.selecao.get(i.id)) continue;
+      if (out[out.length - 1] === i.textoFinal) continue;
+      out.push(i.textoFinal);
+    }
+    return out;
+  }
+
+  function contarAlteracoes() {
+    let n = 0;
+    for (const i of analise.artigo.analise.itens) if (analise.selecao.get(i.id) !== i.incluidoAuto) n++;
+    return n;
+  }
+
+  function el(tag, props = {}, ...filhos) {
+    // Cria elementos só com textContent: o texto vem de páginas de terceiros e nunca vira HTML
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(props)) {
+      if (k === 'class') e.className = v;
+      else if (k === 'text') e.textContent = v;
+      else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+      else if (v !== undefined && v !== null && v !== false) e.setAttribute(k, v === true ? '' : v);
+    }
+    for (const f of filhos) if (f) e.append(f);
+    return e;
+  }
+
+  function renderizarAnalise() {
+    const vazio = !analise;
+    $('analiseVazia').hidden = !vazio;
+    $('analiseConteudo').hidden = vazio;
+    $('analiseRodape').hidden = vazio;
+    if (vazio) return;
+    const { artigo } = analise;
+    const itens = artigo.analise.itens;
+    const sel = analise.selecao;
+
+    // Resumo
+    const incluidos = itens.filter((i) => sel.get(i.id)).length;
+    $('analiseResumo').textContent = `${itens.length} blocos de texto na página · ${incluidos} no documento · corpo da matéria: ${artigo.analise.corpo}` +
+      (artigo.analise.recuperacao ? ' · recuperação ativa' : '');
+
+    // Metadados
+    const lm = $('analiseMeta');
+    lm.replaceChildren();
+    const linhasMeta = [
+      ['titulo', 'Título', artigo.titulo, artigo.fontesMeta.titulo],
+      ['subtitulo', 'Subtítulo', artigo.subtitulo, artigo.fontesMeta.subtitulo],
+      ['autor', 'Autor', artigo.autor, artigo.fontesMeta.autor],
+      ['veiculo', 'Veículo', artigo.veiculo, artigo.fontesMeta.veiculo],
+      ['data', 'Data', artigo.data, artigo.fontesMeta.data],
+    ];
+    for (const [campo, rotulo, valor, fonte] of linhasMeta) {
+      const chk = el('input', { type: 'checkbox', disabled: campo === 'titulo' || !valor });
+      chk.checked = campo === 'titulo' ? !!valor : !!analise.meta[campo];
+      chk.addEventListener('change', () => { analise.meta[campo] = chk.checked; atualizarRodapeAnalise(); log.debug(`Metadado "${rotulo}" ${chk.checked ? 'incluído' : 'excluído'}`); });
+      lm.append(el('label', { class: 'meta-linha' + (valor ? '' : ' meta-vazio') }, chk,
+        el('span', { class: 'meta-rotulo', text: rotulo }),
+        el('span', { class: 'meta-valor', text: valor || 'não encontrado' }),
+        valor ? el('span', { class: 'meta-fonte', text: fonte || '' }) : null));
+    }
+
+    // Filtros
+    const busca = $('buscaAnalise').value.trim().toLowerCase();
+    const grupos = {
+      incluidos: (i) => sel.get(i.id),
+      ignorados: (i) => !sel.get(i.id) && (i.noCorpo || i.status !== 'fora' && i.status !== 'limpeza'),
+      todos: () => true,
+    };
+    for (const b of document.querySelectorAll('#painelAnalise .filtro')) {
+      const g = b.dataset.filtro;
+      b.classList.toggle('ativo', g === filtroAnalise);
+      b.setAttribute('aria-selected', String(g === filtroAnalise));
+      b.querySelector('span').textContent = itens.filter(grupos[g]).length;
+    }
+    const visiveis = itens.filter(grupos[filtroAnalise]).filter((i) => !busca || i.texto.toLowerCase().includes(busca) || i.classe.toLowerCase().includes(busca));
+
+    const lista = $('listaAnalise');
+    lista.replaceChildren();
+    const LIMITE = 400;
+    for (const i of visiveis.slice(0, LIMITE)) {
+      const st = STATUS[i.status];
+      const marcado = !!sel.get(i.id);
+      const chk = el('input', { type: 'checkbox', 'aria-label': 'Incluir no documento' });
+      chk.checked = marcado;
+      const card = el('div', { class: `item-analise ${st.css}${marcado !== i.incluidoAuto ? ' mudado' : ''}`, 'data-id': i.id });
+      chk.addEventListener('change', () => {
+        sel.set(i.id, chk.checked);
+        card.classList.toggle('mudado', chk.checked !== i.incluidoAuto);
+        log.debug(`Bloco ${i.id} ${chk.checked ? 'incluído' : 'excluído'} manualmente`, i.texto.slice(0, 60));
+        atualizarRodapeAnalise();
+      });
+      const amostra = el('p', { class: 'amostra', text: i.textoFinal, title: 'Clique para ver o texto inteiro' });
+      amostra.addEventListener('click', () => amostra.classList.toggle('aberta'));
+      const metricas = `${i.len} caract. · ${i.virgulas} vírgula(s) · links ${Math.round(i.densidade * 100)}% · pontuação ${String(i.pontuacao).replace('.', ',')}` +
+        (i.peso ? ` · peso do bloco ${i.peso > 0 ? '+' : ''}${i.peso}` : '');
+      card.append(
+        el('label', { class: 'item-topo' }, chk, el('span', { class: 'tag-el', text: i.tag.toLowerCase() }), el('span', { class: 'status-el', text: st.rotulo + (marcado !== i.incluidoAuto ? ' · alterado por você' : '') })),
+        amostra,
+        el('p', { class: 'metricas', text: metricas }),
+        el('p', { class: 'classe-el', text: i.classe }),
+      );
+      lista.append(card);
+    }
+    if (visiveis.length > LIMITE) lista.append(el('p', { class: 'dica', text: `Mostrando ${LIMITE} de ${visiveis.length}. Use o filtro de texto para achar o resto.` }));
+    if (!visiveis.length) lista.append(el('p', { class: 'dica', text: 'Nada neste filtro.' }));
+    atualizarRodapeAnalise();
+  }
+
+  function atualizarRodapeAnalise() {
+    if (!analise) return;
+    const n = contarAlteracoes();
+    $('analiseAlteracoes').textContent = n ? `${n} alteração(ões) suas na seleção` : 'Seleção automática';
+  }
+
+  for (const b of document.querySelectorAll('#painelAnalise .filtro')) {
+    b.addEventListener('click', () => { filtroAnalise = b.dataset.filtro; renderizarAnalise(); });
+  }
+  $('buscaAnalise').addEventListener('input', debounce(renderizarAnalise, 200));
+
+  $('btnAnaliseRestaurar').addEventListener('click', () => {
+    if (!analise) return;
+    for (const i of analise.artigo.analise.itens) analise.selecao.set(i.id, i.incluidoAuto);
+    for (const c of Object.keys(analise.meta)) analise.meta[c] = !!analise.artigo[c] && chkMetadados.checked;
+    log.info('Seleção do painel voltou à automática');
+    renderizarAnalise();
+  });
+
+  $('btnAnaliseAplicar').addEventListener('click', () => {
+    if (!analise) return;
+    const editado = analise.htmlAplicado !== null && editor.innerHTML !== analise.htmlAplicado;
+    if (editado && !confirm('Você editou o texto depois da extração. Aplicar a seleção vai substituir o texto do editor. Continuar? (Ctrl+Z desfaz)')) return;
+    const blocos = blocosSelecionados();
+    substituirConteudo(htmlDoArtigo(analise.artigo, analise.meta, blocos), 'seleção do painel de análise');
+    analise.htmlAplicado = editor.innerHTML;
+    $('contadorAnalise').textContent = String(blocos.length);
+    log.info(`Seleção aplicada ao editor: ${blocos.length} bloco(s), ${contarAlteracoes()} alteração(ões) manuais`);
+    aviso(`Texto atualizado com ${blocos.length} bloco(s). Ctrl+Z desfaz.`, 'ok');
+  });
+
   $('formUrl').addEventListener('submit', (e) => {
     e.preventDefault();
     comBotaoOcupado($('btnExtrair'), async () => {
@@ -911,21 +1324,24 @@
         return;
       }
       try {
-        aviso('Buscando a página…');
-        const r = await chamarBackend('extrair', { url }, { timeoutMs: 45000 });
+        const avisoBusca = aviso('Buscando a página…', 'info', 45000);
+        let r;
+        try { r = await chamarBackend('extrair', { url }, { timeoutMs: 45000 }); } finally { avisoBusca.remove(); }
         log.debug(`HTML recebido: ${formatarBytes(r.html.length)}, charset ${r.charset}, HTTP ${r.status}`);
         const artigo = extrairArtigoDoHtml(r.html, url);
         if (artigo.blocos.length < 1) {
           log.warn('Pouco ou nenhum conteúdo extraído', { blocos: artigo.blocos.length });
-          aviso('A página respondeu, mas não deu para extrair o texto (paywall, bloqueio anti-bot ou página só em JavaScript).', 'alerta', 8000);
+          aviso('A página respondeu, mas não deu para extrair o texto (paywall, bloqueio anti-bot ou página só em JavaScript). Veja 🔬 Análise.', 'alerta', 8000);
           if (!artigo.titulo) return;
         }
-        substituirConteudo(htmlDoArtigo(artigo, chkMetadados.checked), 'extração de ' + url);
+        iniciarAnalise(artigo, chkMetadados.checked);
+        substituirConteudo(htmlDoArtigo(artigo, analise.meta), 'extração de ' + url);
+        analise.htmlAplicado = editor.innerHTML;
         fonteAtual = { url, titulo: artigo.titulo };
         lsSet(LS.fonte, fonteAtual);
         nomeEditadoManualmente = false;
         atualizarNomeAutomatico();
-        aviso(`Texto extraído: ${artigo.blocos.length} parágrafo(s). Revise abaixo.`, 'ok');
+        aviso(`Texto extraído: ${artigo.blocos.length} parágrafo(s). Revise abaixo ou veja 🔬 Análise.`, 'ok');
       } catch (err) {
         log.error('Falha na extração', err.message);
         aviso(err.message, 'erro', 8000);
@@ -955,8 +1371,8 @@
         if (blob.size > LIMITE_EMAIL_BYTES) throw new Error(`Arquivo grande demais para e-mail (${formatarBytes(blob.size)}).`);
         const base64 = await blobParaBase64(blob);
         const origem = fonteAtual && fonteAtual.titulo === titulo ? fonteAtual.url : '';
-        await chamarBackend('email', { para, assunto: titulo.slice(0, 200), nomeArquivo: nome, base64, origem }, { timeoutMs: 60000 });
-        aviso(`Enviado para ${para} ✔`, 'ok', 6000);
+        const r = await chamarBackend('email', { para, assunto: titulo.slice(0, 200), nomeArquivo: nome, base64, origem }, { timeoutMs: 60000 });
+        aviso(`Enviado para ${para} ✔${r.backup && r.backup.salvo ? ' · cópia salva no Drive' : ''}`, 'ok', 6000);
       } catch (err) {
         log.error('Falha no envio por e-mail', err.message);
         aviso(err.message, 'erro', 8000);
@@ -968,28 +1384,65 @@
   // DIÁLOGO DE CONFIGURAÇÕES
   // ================================================================
   const dlg = $('dlgConfig');
-  function abrirConfig() {
+  const ROTULO_PAPEL = { admin: '🛡️ Você é o administrador deste backend.', usuario: '👤 Acesso pessoal' };
+
+  function abrirConfig(secao) {
     const cfg = Config.ler();
     $('cfgUrl').value = cfg.url;
     $('cfgChave').value = cfg.chave;
     $('cfgEmailPadrao').value = cfg.emailPadrao;
     $('resultadoTeste').textContent = '';
+    $('resultadoPedido').textContent = '';
+    mostrarPapel(cfg);
+    // Sem chave: a seção "Pedir acesso" abre sozinha
+    $('secPedir').open = !cfg.chave;
+    $('secConexao').open = !!cfg.chave || !cfg.url;
+    if (secao && $(secao)) $(secao).open = true;
     if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
-    log.debug('Configurações abertas');
+    log.debug('Configurações abertas', { papel: cfg.papel || '(desconhecido)' });
+    // Confere em segundo plano quem é você (e mostra a Administração se for o caso)
+    if (cfg.url && cfg.chave) atualizarPapel(cfg).catch((e) => log.warn('Não foi possível conferir o papel', e.message));
   }
+
+  function mostrarPapel(cfg) {
+    const ehAdmin = cfg.papel === 'admin';
+    document.querySelectorAll('#dlgConfig .so-admin').forEach((s) => { s.hidden = !ehAdmin; });
+    const p = $('papelAtual');
+    if (!cfg.papel) { p.hidden = true; return; }
+    p.hidden = false;
+    p.textContent = cfg.papel === 'admin' ? ROTULO_PAPEL.admin : `${ROTULO_PAPEL.usuario}: ${cfg.nome || ''}${cfg.emailUsuario ? ' <' + cfg.emailUsuario + '>' : ''}`;
+  }
+
+  /** Faz ping, guarda papel/nome na configuração deste navegador e atualiza a tela. */
+  async function atualizarPapel(cfg) {
+    const r = await chamarBackend('ping', {}, { timeoutMs: 30000, cfg });
+    const atual = Config.ler();
+    if (atual.url === cfg.url && atual.chave === cfg.chave) {
+      Config.salvar({ ...atual, papel: r.papel, nome: r.nome, emailUsuario: r.email || '' });
+    }
+    mostrarPapel({ ...cfg, papel: r.papel, nome: r.nome, emailUsuario: r.email || '' });
+    return r;
+  }
+
   function cfgDoFormulario() {
     return { url: $('cfgUrl').value.trim(), chave: $('cfgChave').value.trim(), emailPadrao: $('cfgEmailPadrao').value.trim() };
   }
-  $('btnConfig').addEventListener('click', abrirConfig);
-  $('btnCancelarConfig').addEventListener('click', () => dlg.close());
-  $('btnSalvarConfig').addEventListener('click', () => {
+  $('btnConfig').addEventListener('click', () => abrirConfig());
+  $('btnFecharConfig').addEventListener('click', () => dlg.close());
+  $('btnSalvarConfig').addEventListener('click', () => comBotaoOcupado($('btnSalvarConfig'), async () => {
     const cfg = cfgDoFormulario();
-    Config.salvar(cfg);
+    const anterior = Config.ler();
+    const mesmaConexao = anterior.url === cfg.url && anterior.chave === cfg.chave;
+    Config.salvar(mesmaConexao ? { ...anterior, ...cfg } : cfg);
     if (cfg.emailPadrao && !$('campoEmail').value) $('campoEmail').value = cfg.emailPadrao;
     atualizarDicaEmail();
     dlg.close();
     aviso('Configurações salvas neste navegador.', 'ok');
-  });
+    // Confere em segundo plano quem é você com essa chave (admin/usuário)
+    if (cfg.url && cfg.chave) {
+      atualizarPapel(cfg).catch((e) => { log.warn('Conexão salva, mas o teste falhou', e.message); aviso('Configuração salva, mas o teste de conexão falhou: ' + e.message, 'alerta', 8000); });
+    }
+  }));
   $('btnMostrarChave').addEventListener('click', () => {
     const campo = $('cfgChave');
     const mostrar = campo.type === 'password';
@@ -1001,7 +1454,9 @@
     saida.textContent = 'Testando…';
     try {
       const r = await chamarBackend('ping', {}, { timeoutMs: 30000, cfg: cfgDoFormulario() });
-      saida.textContent = `✅ Conectado. Backend versão ${r.versao}. Destinos de e-mail liberados: ${r.destinatarios || '—'}`;
+      saida.textContent = `✅ Conectado como ${r.papel === 'admin' ? 'administrador' : r.nome}. Backend v${r.versao}. ` +
+        `Pode enviar para: ${r.destinatarios || '—'}. Backup ${r.backup ? 'ligado' : 'desligado'}.`;
+      mostrarPapel({ papel: r.papel, nome: r.nome, emailUsuario: r.email });
     } catch (e) {
       saida.textContent = '❌ ' + e.message;
     }
@@ -1009,9 +1464,113 @@
 
   function atualizarDicaEmail() {
     const cfg = Config.ler();
-    $('dicaEmail').textContent = cfg.url
-      ? 'Enviado pelo seu backend no Apps Script, a partir da sua conta Google, só para os destinos liberados nele.'
-      : 'Para enviar por e-mail, configure o backend em ⚙️ Configurações (instruções no README do repositório).';
+    $('dicaEmail').textContent = cfg.url && cfg.chave
+      ? 'Enviado pelo backend do Guarial (conta Google do administrador), só para os destinos liberados.'
+      : 'Para enviar por e-mail, configure o backend ou peça acesso em ⚙️ Configurações.';
+  }
+
+  // ---------- Pedir acesso ----------
+  $('btnPedirAcesso').addEventListener('click', () => comBotaoOcupado($('btnPedirAcesso'), async () => {
+    const saida = $('resultadoPedido');
+    const url = $('cfgUrl').value.trim();
+    const nome = $('pedNome').value.trim();
+    const email = $('pedEmail').value.trim();
+    if (!RE_URL_BACKEND.test(url)) { saida.textContent = '❌ Preencha a URL do backend (ela vem no link de convite) na seção Conexão.'; $('secConexao').open = true; return; }
+    if (nome.length < 2) { saida.textContent = '❌ Informe seu nome.'; $('pedNome').focus(); return; }
+    if (!/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(email)) { saida.textContent = '❌ Informe um e-mail válido.'; $('pedEmail').focus(); return; }
+    saida.textContent = 'Enviando…';
+    try {
+      const r = await chamarBackend('solicitarAcesso', { nome, email, motivo: $('pedMotivo').value.trim(), pagina: location.origin + location.pathname },
+        { timeoutMs: 30000, cfg: { url, chave: '' }, semChave: true });
+      saida.textContent = '✅ ' + r.mensagem;
+      // Guarda a URL (sem chave) para quando o link de aprovação chegar
+      const atual = Config.ler();
+      if (!atual.url) Config.salvar({ ...atual, url, emailPadrao: atual.emailPadrao || email });
+    } catch (e) {
+      saida.textContent = '❌ ' + e.message;
+    }
+  }));
+
+  // ---------- Administração ----------
+  function linhaAdmin(principal, detalhe, botoes, inativo) {
+    const quem = el('div', { class: 'quem' }, el('strong', { text: principal }), el('small', { text: detalhe }));
+    return el('div', { class: 'item-admin' + (inativo ? ' inativo' : '') }, quem, ...(botoes.length ? [el('div', { class: 'linha' }, ...botoes)] : []));
+  }
+  function botaoAdmin(rotulo, classe, fn) {
+    const b = el('button', { type: 'button', class: `btn ${classe} btn-pequeno`, text: rotulo });
+    b.addEventListener('click', () => comBotaoOcupado(b, fn));
+    return b;
+  }
+  const dataCurta = (iso) => { try { return iso ? new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '—'; } catch (e) { return iso; } };
+
+  function renderizarAdmin(d) {
+    $('adminInfo').textContent = ` Backend v${d.versao} · ${d.cotaEmail} e-mails restantes hoje · admin: ${d.admin}`;
+    const ped = $('adminPedidos');
+    ped.replaceChildren(...(d.pedidos.length ? d.pedidos.map((p) => linhaAdmin(
+      `${p.nome} <${p.email}>`, `${p.motivo ? '“' + p.motivo + '” · ' : ''}pedido em ${dataCurta(p.criadoEm)}`,
+      [botaoAdmin('✅ Aprovar', 'btn-primario', () => decidirPedido(p.id, 'aprovar')), botaoAdmin('✖ Recusar', 'btn-claro', () => decidirPedido(p.id, 'recusar'))],
+    )) : [el('p', { class: 'dica', text: 'Nenhum pedido aguardando.' })]));
+    const us = $('adminUsuarios');
+    us.replaceChildren(...(d.usuarios.length ? d.usuarios.slice().reverse().map((u) => linhaAdmin(
+      `${u.nome} <${u.email}>`, `${u.status} · desde ${dataCurta(u.criadoEm)} · último uso ${dataCurta(u.ultimoUso)} · ${u.usos} uso(s)`,
+      u.status === 'ativo' ? [botaoAdmin('Revogar', 'btn-claro', () => revogar(u))] : [], u.status !== 'ativo',
+    )) : [el('p', { class: 'dica', text: 'Ninguém além de você ainda.' })]));
+    $('adminDestinatarios').value = d.destinatarios.join('\n');
+    $('adminBackupAtivo').checked = d.backup.ativo;
+    $('adminBackupEmail').value = d.backup.email;
+    $('adminBackupHora').value = d.backup.hora;
+    const links = $('adminBackupLinks');
+    links.replaceChildren();
+    if (d.backup.pastaUrl) links.append(el('a', { href: d.backup.pastaUrl, target: '_blank', rel: 'noopener', text: '📁 Pasta de backup no Drive' }), ' · ');
+    if (d.backup.planilhaUrl) links.append(el('a', { href: d.backup.planilhaUrl, target: '_blank', rel: 'noopener', text: '📊 Planilha de registro' }));
+  }
+
+  async function carregarAdmin() {
+    $('adminInfo').textContent = ' Carregando…';
+    try {
+      renderizarAdmin(await chamarBackend('adminListar', {}, { timeoutMs: 45000 }));
+    } catch (e) {
+      $('adminInfo').textContent = ' ❌ ' + e.message;
+    }
+  }
+  async function decidirPedido(id, decisao) {
+    try { const r = await chamarBackend('adminDecidir', { id, decisao }); aviso(r.mensagem, 'ok', 6000); } catch (e) { aviso(e.message, 'erro', 8000); }
+    await carregarAdmin();
+  }
+  async function revogar(u) {
+    if (!confirm(`Revogar o acesso de ${u.nome} <${u.email}>? A chave dele(a) deixa de funcionar em todos os aparelhos.`)) return;
+    try { const r = await chamarBackend('adminRevogar', { id: u.id }); aviso(r.mensagem, 'ok'); } catch (e) { aviso(e.message, 'erro', 8000); }
+    await carregarAdmin();
+  }
+  $('secAdmin').addEventListener('toggle', () => { if ($('secAdmin').open) carregarAdmin(); });
+  $('btnAdminCarregar').addEventListener('click', () => comBotaoOcupado($('btnAdminCarregar'), carregarAdmin));
+  $('btnAdminSalvarDest').addEventListener('click', () => comBotaoOcupado($('btnAdminSalvarDest'), async () => {
+    const lista = $('adminDestinatarios').value.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
+    try { const r = await chamarBackend('adminDestinatarios', { lista }); $('adminDestinatarios').value = r.destinatarios.join('\n'); aviso(`${r.destinatarios.length} destinatário(s) liberado(s).`, 'ok'); } catch (e) { aviso(e.message, 'erro', 8000); }
+  }));
+  $('btnAdminSalvarBackup').addEventListener('click', () => comBotaoOcupado($('btnAdminSalvarBackup'), async () => {
+    try {
+      renderizarAdmin(await chamarBackend('adminBackup', { ativo: $('adminBackupAtivo').checked, email: $('adminBackupEmail').value.trim(), hora: Number($('adminBackupHora').value) }));
+      aviso('Backup atualizado.', 'ok');
+    } catch (e) { aviso(e.message, 'erro', 8000); }
+  }));
+  $('btnAdminResumo').addEventListener('click', () => comBotaoOcupado($('btnAdminResumo'), async () => {
+    try { const r = await chamarBackend('adminResumoAgora', {}, { timeoutMs: 60000 }); aviso(r.mensagem, 'ok', 7000); } catch (e) { aviso(e.message, 'erro', 8000); }
+  }));
+
+  // ---------- Cópia de segurança (download/compartilhamento; o e-mail o backend já guarda) ----------
+  async function enviarBackup(blob, nome, tipo) {
+    const cfg = Config.ler();
+    if (!cfg.url || !cfg.chave) { log.debug('Backup não enviado: backend não configurado neste navegador'); return; }
+    try {
+      const base64 = await blobParaBase64(blob);
+      const origem = fonteAtual ? fonteAtual.url : '';
+      const r = await chamarBackend('backup', { tipo, nomeArquivo: nome, base64, origem }, { timeoutMs: 60000 });
+      if (r.backup && r.backup.salvo) { log.info('Cópia de segurança salva no Drive', r.backup.arquivo); aviso('☁️ Cópia de segurança salva no Drive.', 'info', 2500); }
+      else log.info('Backup não salvo', r.backup && r.backup.motivo);
+    } catch (e) {
+      log.warn('Falha ao enviar a cópia de segurança (o arquivo foi entregue normalmente)', e.message);
+    }
   }
 
   // ================================================================
@@ -1096,6 +1655,26 @@
     }, 1000);
   });
 
+  // ---------- Convite (link/QR só com a URL do backend, sem chave) ----------
+  let linkConvite = '';
+  $('btnGerarConvite').addEventListener('click', () => {
+    const area = $('areaConvite');
+    if (!area.hidden) { area.hidden = true; $('caixaConvite').replaceChildren(); $('btnGerarConvite').textContent = 'Mostrar convite'; return; }
+    const url = $('cfgUrl').value.trim();
+    if (!RE_URL_BACKEND.test(url)) { aviso('Preencha a URL do backend primeiro.', 'alerta'); return; }
+    linkConvite = `${location.origin}${location.pathname}#convite=${base64urlCodificar(JSON.stringify({ v: 1, u: url }))}`;
+    const qr = window.qrcode(0, 'M');
+    qr.addData(linkConvite, 'Byte');
+    qr.make();
+    $('caixaConvite').innerHTML = qr.createSvgTag({ cellSize: 4, margin: 4, scalable: true });
+    area.hidden = false;
+    $('btnGerarConvite').textContent = 'Ocultar convite';
+    log.info('Convite gerado (sem chave)', { tamanhoLink: linkConvite.length });
+  });
+  $('btnCopiarConvite').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(linkConvite); aviso('Link do convite copiado. Ele não contém a sua chave.', 'ok'); } catch (e) { aviso('Não foi possível copiar: ' + e.message, 'erro'); }
+  });
+
   $('btnOcultarQr').addEventListener('click', () => ocultarQr('pelo botão'));
   $('btnCopiarLinkQr').addEventListener('click', async () => {
     if (!qrLinkAtual) return;
@@ -1108,7 +1687,12 @@
       log.warn('Falha ao copiar link de configuração', e.message);
     }
   });
-  dlg.addEventListener('close', () => ocultarQr('configurações fechadas'));
+  dlg.addEventListener('close', () => {
+    ocultarQr('configurações fechadas');
+    $('areaConvite').hidden = true;
+    $('caixaConvite').replaceChildren();
+    $('btnGerarConvite').textContent = 'Mostrar convite';
+  });
 
   // ---------- Receber a configuração (abrir o link do QR code) ----------
   const dlgImportar = $('dlgImportar');
@@ -1124,8 +1708,28 @@
     }
   }
 
+  function processarConvite(bruto) {
+    limparHashDaBarra();
+    try {
+      const pacote = JSON.parse(base64urlDecodificar(bruto));
+      const url = String(pacote.u || '').trim();
+      if (pacote.v !== 1 || !RE_URL_BACKEND.test(url)) throw new Error('convite inválido');
+      const atual = Config.ler();
+      if (atual.chave && atual.url === url) { aviso('Você já tem acesso a este Guarial. ✔', 'ok'); return; }
+      log.info('Convite recebido', { url });
+      abrirConfig('secPedir');
+      $('cfgUrl').value = url;
+      $('pedNome').focus();
+      aviso('Preencha seu nome e e-mail e clique em Enviar pedido.', 'info', 7000);
+    } catch (e) {
+      log.error('Convite inválido', e.message);
+      aviso('O link de convite está incompleto ou corrompido.', 'erro', 8000);
+    }
+  }
+
   function processarLinkDeConfiguracao() {
     const hash = location.hash || '';
+    if (hash.startsWith('#convite=')) { processarConvite(hash.slice(9)); return; }
     if (!hash.startsWith('#cfg=')) return;
     log.info('Link de configuração detectado no endereço');
     const bruto = hash.slice(5);
@@ -1179,8 +1783,8 @@
     dlgImportar.close();
     aviso('Configuração salva. Testando a conexão…');
     try {
-      const r = await chamarBackend('ping', {}, { timeoutMs: 30000, cfg });
-      aviso(`✅ Este dispositivo está pronto. Backend v${r.versao}.`, 'ok', 6000);
+      const r = await atualizarPapel(cfg);
+      aviso(`✅ Este dispositivo está pronto${r.papel === 'usuario' ? ', ' + r.nome : ''}. Backend v${r.versao}.`, 'ok', 6000);
     } catch (e) {
       log.error('Configuração salva, mas o teste falhou', e.message);
       aviso('Configuração salva, mas o teste falhou: ' + e.message, 'erro', 9000);
@@ -1218,6 +1822,7 @@
   $('btnNovo').addEventListener('click', () => {
     if (!editorVazio() && !confirm('Começar um documento novo? (Ctrl+Z desfaz)')) return;
     substituirConteudo('<p><br></p>', 'novo documento');
+    definirFormatoDoc(PADRAO_DOC, 'novo documento');
     fonteAtual = null;
     lsDel(LS.fonte);
     $('campoUrl').value = '';
@@ -1251,11 +1856,20 @@
       if (!ok) { log.error(`Biblioteca ${nome} não carregou`); aviso(`Falha ao carregar ${nome}. Recarregue a página.`, 'erro', 10000); }
     }
 
+    // Altura real do topo (o painel lateral começa logo abaixo dele)
+    const medirTopo = () => document.documentElement.style.setProperty('--altura-topo', document.querySelector('.topo').offsetHeight + 'px');
+    medirTopo();
+    window.addEventListener('resize', debounce(medirTopo, 150));
+
+    preencherSeletores();
+    definirFormatoDoc(PADRAO_DOC);
+
     // Restaura o rascunho, limpando qualquer HTML fora do permitido
     const rascunho = lsGet(LS.rascunho, null);
     if (rascunho && rascunho.html && window.DOMPurify) {
-      editor.innerHTML = window.DOMPurify.sanitize(rascunho.html, { ALLOWED_TAGS: ['p', 'b', 'strong', 'i', 'em', 'u', 'br'], ALLOWED_ATTR: [] });
+      editor.innerHTML = sanitizarHtmlDoEditor(rascunho.html);
       normalizarEditor();
+      if (rascunho.formato) definirFormatoDoc(rascunho.formato, 'rascunho restaurado');
       const quando = new Date(rascunho.salvoEm).toLocaleString('pt-BR');
       log.info(`Rascunho restaurado (salvo em ${quando})`);
       $('estadoRascunho').textContent = 'Rascunho restaurado de ' + quando;
@@ -1283,5 +1897,5 @@
   })();
 
   // Exposto só para testes/depuração no console: Guarial.extrairParagrafosDoHtml(html, url) etc.
-  window.Guarial = { VERSAO, extrairParagrafosDoHtml, extrairArtigoDoHtml, htmlDoArtigo, lerParagrafos, gerarDocx, sanitizarTitulo, log: Log };
+  window.Guarial = { VERSAO, getAnalise: () => analise, renderizarAnalise, definirFormatoDoc, aplicarNoTrecho, extrairParagrafosDoHtml, extrairArtigoDoHtml, htmlDoArtigo, lerParagrafos, gerarDocx, sanitizarTitulo, log: Log };
 })();
