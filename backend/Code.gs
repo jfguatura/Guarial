@@ -83,7 +83,10 @@ function doPost(e) {
     console.log('[Guarial] Ação %s concluída em %s ms', acao, Date.now() - inicio);
     return responder_(Object.assign({ ok: true }, resultado));
   } catch (err) {
-    const msg = err && err.usuario ? err.message : 'Erro interno no backend: ' + (err && err.message || err);
+    // Erro inesperado: na tela, só um aviso genérico com um código; o detalhe fica no log privado (Execuções)
+    const codigo = Utilities.getUuid().slice(0, 8);
+    const msg = err && err.usuario ? err.message : 'Erro interno no backend (código ' + codigo + '). Tente de novo.';
+    if (!(err && err.usuario)) console.error('[Guarial] Código do erro: %s', codigo);
     console.error('[Guarial] Ação %s falhou em %s ms: %s', acao, Date.now() - inicio, err && err.stack || err);
     return responder_({ ok: false, erro: msg });
   }

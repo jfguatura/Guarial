@@ -1,0 +1,7 @@
+[client]
+# erro na tela só como aviso genérico; o detalhe fica no log privado (Streamlit Cloud → Manage app → Logs)
+showErrorDetails = false
+toolbarMode = "viewer"
+
+[browser]
+gatherUsageStats = false
