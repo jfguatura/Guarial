@@ -1,17 +1,18 @@
 /*
  * Guarial — formatação Arial 16 no navegador.
  *
- * Tudo roda aqui, no navegador: edição, extração do artigo (Mozilla Readability) e geração do .docx (docx.js).
+ * Tudo roda aqui, no navegador: edição, extração do artigo (Mozilla Readability), revisor ortográfico (Hunspell, assets/revisor.js),
+ * geração do .docx (docx.js) e do .pdf (jsPDF, assets/pdf.js).
  * O backend (Google Apps Script) só é chamado para duas coisas que o navegador não consegue fazer sozinho:
  *   1) buscar o HTML de uma URL de outro site (bloqueio de CORS);
- *   2) enviar o .docx por e-mail.
+ *   2) enviar o .docx e o .pdf por e-mail (e guardar a cópia de segurança).
  *
  * Log: tudo é registrado no console (prefixo [Guarial]) e no painel "Log de depuração" da página.
  */
 (function () {
   'use strict';
 
-  const VERSAO = '3.0.0';
+  const VERSAO = '3.1.0';
 
   // ================================================================
   // CONFIGURAÇÃO DO DOCUMENTO (mesmos valores do app.py / formatador.py)
@@ -46,9 +47,12 @@
   const RE_CLASSE_FORMATO = /^(f-[a-z]+|t-\d+)$/;
 
   const MIME_DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-  const LIMITE_EMAIL_BYTES = 10 * 1024 * 1024;
+  const MIME_PDF = 'application/pdf';
+  const LIMITE_EMAIL_BYTES = 10 * 1024 * 1024;         // por arquivo (o mesmo limite do backend)
+  const LIMITE_EMAIL_TOTAL_BYTES = 18 * 1024 * 1024;   // soma dos anexos
+  const FORMATOS_ARQUIVO = { docx: ['docx'], pdf: ['pdf'], ambos: ['docx', 'pdf'] };
   const TAGS_DE_TEXTO = ['p', 'h2', 'h3', 'h4', 'li', 'blockquote'];
-  const LS = { config: 'guarial.config', rascunho: 'guarial.rascunho', fonte: 'guarial.fonte', logDetalhado: 'guarial.logDetalhado', metadados: 'guarial.metadados' };
+  const LS = { config: 'guarial.config', rascunho: 'guarial.rascunho', fonte: 'guarial.fonte', logDetalhado: 'guarial.logDetalhado', metadados: 'guarial.metadados', formatoArquivo: 'guarial.formatoArquivo' };
 
   const $ = (id) => document.getElementById(id);
 
@@ -586,11 +590,14 @@
   window.addEventListener('pagehide', () => salvarRascunhoAgora());
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') salvarRascunhoAgora(); });
 
+  let revisor = null; // criado na inicialização (assets/revisor.js)
+
   function aposMudanca() {
     atualizarPlaceholder();
     atualizarEstatisticas();
     atualizarNomeAutomatico();
     salvarRascunho();
+    if (revisor) revisor.agendar();
   }
 
   function atualizarEstatisticas() {
@@ -608,16 +615,17 @@
   function nomeAutomatico() {
     const paras = lerParagrafos();
     const titulo = paras.length ? textoDoParagrafo(paras[0]) : '';
-    return `${sanitizarTitulo(titulo)} - ${dataHoje()}.docx`;
+    return `${sanitizarTitulo(titulo)} - ${dataHoje()}`;
   }
   function atualizarNomeAutomatico() {
     if (!nomeEditadoManualmente) $('campoNomeArquivo').value = editorVazio() ? '' : nomeAutomatico();
   }
-  function nomeFinal() {
+  /** Nome final com a extensão pedida (o campo fica sem extensão; se a pessoa digitar .docx/.pdf, é trocada). */
+  function nomeFinal(ext = 'docx') {
     let nome = $('campoNomeArquivo').value.trim() || nomeAutomatico();
-    nome = nome.replace(/\.docx$/i, '');
+    nome = nome.replace(/\.(docx|pdf)$/i, '');
     nome = sanitizarTitulo(nome, 150);
-    return nome + '.docx';
+    return `${nome}.${ext}`;
   }
   $('campoNomeArquivo').addEventListener('input', () => {
     nomeEditadoManualmente = !!$('campoNomeArquivo').value.trim();
@@ -637,7 +645,7 @@
     normalizarEditor();
     const paras = lerParagrafos();
     if (!paras.length) throw new Error('O documento está vazio.');
-    const { Document, Packer, Paragraph, TextRun, AlignmentType, Footer, PageNumber } = window.docx;
+    const { Document, Packer, Paragraph, TextRun, AlignmentType, Footer, PageNumber, LineRuleType } = window.docx;
     const t0 = performance.now();
     const fonteDoc = FONTE_POR_ID[formatoDoc.fonte].nome;
     const tamDoc = formatoDoc.tamanho * 2; // meios-pontos
@@ -646,7 +654,8 @@
 
     const paragrafos = paras.map((trechos, i) => new Paragraph({
       alignment: AlignmentType.JUSTIFIED,
-      spacing: { before: DOC.espacoAntesDepoisTwips, after: DOC.espacoAntesDepoisTwips, line: 240 },
+      // lineRule "auto" explícito: o Word já assume, mas o LibreOffice/Google Docs leriam "exatamente 12 pt"
+      spacing: { before: DOC.espacoAntesDepoisTwips, after: DOC.espacoAntesDepoisTwips, line: 240, lineRule: (LineRuleType && LineRuleType.AUTO) || 'auto' },
       children: trechos.map((t) => new TextRun({
         text: t.texto,
         font: t.fonte ? FONTE_POR_ID[t.fonte].nome : fonteDoc,
@@ -688,10 +697,53 @@
     });
 
     const blob = await Packer.toBlob(doc);
-    const nome = nomeFinal();
+    const nome = nomeFinal('docx');
     log.info(`DOCX gerado: "${nome}"`, { fonte: `${fonteDoc} ${formatoDoc.tamanho}`, paragrafos: paras.length, tamanho: formatarBytes(blob.size), ms: Math.round(performance.now() - t0) });
-    return { blob, nome, titulo: textoDoParagrafo(paras[0]) };
+    return { blob, nome, titulo: textoDoParagrafo(paras[0]), mime: MIME_DOCX, ext: 'docx' };
   }
+
+  // ================================================================
+  // GERAÇÃO DO .PDF (jsPDF, em assets/pdf.js) — mesma página do .docx
+  // ================================================================
+  async function gerarPdf() {
+    if (!window.GuarialPdf) throw new Error('Módulo de PDF não carregou (assets/pdf.js). Recarregue a página.');
+    normalizarEditor();
+    const paras = lerParagrafos();
+    if (!paras.length) throw new Error('O documento está vazio.');
+    const titulo = textoDoParagrafo(paras[0]);
+    const r = await window.GuarialPdf.gerar({ paragrafos: paras, fonteDoc: formatoDoc.fonte, tamanhoDoc: formatoDoc.tamanho, titulo, log });
+    if (r.aproximadas.length) log.info(`No PDF, fonte parecida no lugar da original: ${r.aproximadas.join(', ')} (as linhas podem quebrar um pouco diferente do Word)`);
+    if (r.removidos) aviso('Alguns símbolos (como emojis) não existem nas fontes do PDF e ficaram de fora. Veja o log.', 'alerta', 6000);
+    return { blob: r.blob, nome: nomeFinal('pdf'), titulo, mime: MIME_PDF, ext: 'pdf', paginas: r.paginas };
+  }
+
+  function formatoEscolhido() {
+    const marcado = document.querySelector('input[name="formatoArquivo"]:checked');
+    return marcado && FORMATOS_ARQUIVO[marcado.value] ? marcado.value : 'docx';
+  }
+
+  /** Gera os arquivos do formato pedido ('docx', 'pdf' ou 'ambos'), na ordem .docx → .pdf. */
+  async function gerarArquivos(formato) {
+    const t0 = performance.now();
+    const saida = [];
+    for (const ext of FORMATOS_ARQUIVO[formato] || FORMATOS_ARQUIVO.docx) saida.push(ext === 'pdf' ? await gerarPdf() : await gerarDocx());
+    log.debug(`Arquivos gerados (${formato})`, { arquivos: saida.map((a) => `${a.nome} · ${formatarBytes(a.blob.size)}`), ms: Math.round(performance.now() - t0) });
+    return saida;
+  }
+
+  function atualizarBotoesFormato() {
+    const f = formatoEscolhido();
+    const rotulo = { docx: '.docx', pdf: '.pdf', ambos: '.docx + .pdf' }[f];
+    $('btnBaixar').textContent = `⬇️ Baixar ${rotulo}`;
+    $('btnCompartilhar').textContent = `📤 Compartilhar ${rotulo}…`;
+  }
+  document.querySelectorAll('input[name="formatoArquivo"]').forEach((r) => r.addEventListener('change', () => {
+    lsSet(LS.formatoArquivo, formatoEscolhido());
+    atualizarBotoesFormato();
+    log.info(`Formato do arquivo: ${formatoEscolhido()}`);
+    // Já deixa o jsPDF e as fontes a caminho, para o clique em "Baixar" sair rápido
+    if (formatoEscolhido() !== 'docx' && window.GuarialPdf) window.GuarialPdf.preparar(formatoDoc.fonte, log).catch((e) => log.debug('Pré-carga do PDF falhou (tenta de novo no clique)', e.message));
+  }));
 
   function baixarBlob(blob, nome) {
     const url = URL.createObjectURL(blob);
@@ -704,14 +756,19 @@
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
 
+  const espera = (ms) => new Promise((r) => setTimeout(r, ms));
+
   $('btnBaixar').addEventListener('click', () => comBotaoOcupado($('btnBaixar'), async () => {
     try {
-      const { blob, nome } = await gerarDocx();
-      baixarBlob(blob, nome);
-      aviso(`Arquivo gerado: ${nome}`, 'ok');
-      enviarBackup(blob, nome, 'download'); // em segundo plano
+      const arquivos = await gerarArquivos(formatoEscolhido());
+      for (const [i, a] of arquivos.entries()) {
+        if (i) await espera(600); // dois downloads seguidos: o navegador pode pedir para permitir "vários arquivos"
+        baixarBlob(a.blob, a.nome);
+      }
+      aviso(arquivos.length > 1 ? `Arquivos gerados: ${arquivos.map((a) => a.nome).join(' e ')}` : `Arquivo gerado: ${arquivos[0].nome}`, 'ok', 5000);
+      enviarBackup(arquivos, 'download'); // em segundo plano
     } catch (e) {
-      log.error('Falha ao gerar/baixar o .docx', e.message);
+      log.error('Falha ao gerar/baixar o arquivo', e.message);
       aviso(e.message, 'erro', 7000);
     }
   }));
@@ -719,8 +776,8 @@
   // Compartilhar (celular: manda direto para Gmail, WhatsApp, Drive… sem backend)
   (function prepararCompartilhar() {
     try {
-      const teste = new File([''], 'teste.docx', { type: MIME_DOCX });
-      if (navigator.canShare && navigator.canShare({ files: [teste] })) {
+      const teste = [new File([''], 'teste.docx', { type: MIME_DOCX }), new File([''], 'teste.pdf', { type: MIME_PDF })];
+      if (navigator.canShare && navigator.canShare({ files: teste })) {
         $('btnCompartilhar').hidden = false;
         log.debug('Compartilhamento de arquivos disponível neste navegador');
       } else {
@@ -731,11 +788,11 @@
 
   $('btnCompartilhar').addEventListener('click', () => comBotaoOcupado($('btnCompartilhar'), async () => {
     try {
-      const { blob, nome, titulo } = await gerarDocx();
-      const arquivo = new File([blob], nome, { type: MIME_DOCX });
-      await navigator.share({ files: [arquivo], title: titulo });
-      log.info('Arquivo entregue ao menu de compartilhamento do sistema');
-      enviarBackup(blob, nome, 'compartilhar'); // em segundo plano
+      const arquivos = await gerarArquivos(formatoEscolhido());
+      const files = arquivos.map((a) => new File([a.blob], a.nome, { type: a.mime }));
+      await navigator.share({ files, title: arquivos[0].titulo });
+      log.info(`${files.length} arquivo(s) entregue(s) ao menu de compartilhamento do sistema`);
+      enviarBackup(arquivos, 'compartilhar'); // em segundo plano
     } catch (e) {
       if (e.name === 'AbortError') { log.debug('Compartilhamento cancelado pelo usuário'); return; }
       log.error('Falha ao compartilhar', e.message);
@@ -1352,6 +1409,19 @@
   // ================================================================
   // E-MAIL
   // ================================================================
+  /**
+   * Monta os anexos para o backend. O 1º arquivo vai nos campos antigos (nomeArquivo/base64), assim um backend
+   * anterior à v3.1 continua funcionando com o .docx; os demais vão em "anexosExtras" (o backend novo anexa todos).
+   */
+  async function pacoteDeAnexos(arquivos) {
+    const [primeiro, ...resto] = arquivos;
+    return {
+      nomeArquivo: primeiro.nome,
+      base64: await blobParaBase64(primeiro.blob),
+      anexosExtras: await Promise.all(resto.map(async (a) => ({ nomeArquivo: a.nome, base64: await blobParaBase64(a.blob) }))),
+    };
+  }
+
   function blobParaBase64(blob) {
     return new Promise((resolve, reject) => {
       const leitor = new FileReader();
@@ -1367,12 +1437,21 @@
       const para = $('campoEmail').value.trim();
       if (!/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(para)) { aviso('Informe um e-mail válido.', 'alerta'); $('campoEmail').focus(); return; }
       try {
-        const { blob, nome, titulo } = await gerarDocx();
-        if (blob.size > LIMITE_EMAIL_BYTES) throw new Error(`Arquivo grande demais para e-mail (${formatarBytes(blob.size)}).`);
-        const base64 = await blobParaBase64(blob);
+        // Sempre os dois: .docx (para editar) e .pdf (para ler/imprimir)
+        const arquivos = await gerarArquivos('ambos');
+        const titulo = arquivos[0].titulo;
+        const grande = arquivos.find((a) => a.blob.size > LIMITE_EMAIL_BYTES);
+        if (grande) throw new Error(`Arquivo grande demais para e-mail: ${grande.nome} (${formatarBytes(grande.blob.size)}).`);
+        const total = arquivos.reduce((s, a) => s + a.blob.size, 0);
+        if (total > LIMITE_EMAIL_TOTAL_BYTES) throw new Error(`Os anexos somam ${formatarBytes(total)}, acima do limite do e-mail.`);
         const origem = fonteAtual && fonteAtual.titulo === titulo ? fonteAtual.url : '';
-        const r = await chamarBackend('email', { para, assunto: titulo.slice(0, 200), nomeArquivo: nome, base64, origem }, { timeoutMs: 60000 });
-        aviso(`Enviado para ${para} ✔${r.backup && r.backup.salvo ? ' · cópia salva no Drive' : ''}`, 'ok', 6000);
+        const r = await chamarBackend('email', { para, assunto: titulo.slice(0, 200), origem, ...(await pacoteDeAnexos(arquivos)) }, { timeoutMs: 90000 });
+        if (r.anexos === undefined) {
+          log.warn('O backend é de uma versão anterior à 3.1: só o .docx foi anexado. Atualize o Code.gs no Apps Script.');
+          aviso(`Enviado para ${para}, mas só com o .docx: o backend precisa ser atualizado para anexar o PDF (veja o README).`, 'alerta', 9000);
+          return;
+        }
+        aviso(`Enviado para ${para} ✔ (${r.anexos} anexo(s))${r.backup && r.backup.salvo ? ' · cópia salva no Drive' : ''}`, 'ok', 6000);
       } catch (err) {
         log.error('Falha no envio por e-mail', err.message);
         aviso(err.message, 'erro', 8000);
@@ -1559,13 +1638,12 @@
   }));
 
   // ---------- Cópia de segurança (download/compartilhamento; o e-mail o backend já guarda) ----------
-  async function enviarBackup(blob, nome, tipo) {
+  async function enviarBackup(arquivos, tipo) {
     const cfg = Config.ler();
     if (!cfg.url || !cfg.chave) { log.debug('Backup não enviado: backend não configurado neste navegador'); return; }
     try {
-      const base64 = await blobParaBase64(blob);
       const origem = fonteAtual ? fonteAtual.url : '';
-      const r = await chamarBackend('backup', { tipo, nomeArquivo: nome, base64, origem }, { timeoutMs: 60000 });
+      const r = await chamarBackend('backup', { tipo, origem, ...(await pacoteDeAnexos(arquivos)) }, { timeoutMs: 90000 });
       if (r.backup && r.backup.salvo) { log.info('Cópia de segurança salva no Drive', r.backup.arquivo); aviso('☁️ Cópia de segurança salva no Drive.', 'info', 2500); }
       else log.info('Backup não salvo', r.backup && r.backup.motivo);
     } catch (e) {
@@ -1851,8 +1929,8 @@
     try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e) { /* ignora */ }
 
     log.info(`Guarial v${VERSAO} iniciado`, { navegador: navigator.userAgent.slice(0, 120) });
-    log.debug('Bibliotecas', { docx: !!window.docx, Readability: !!window.Readability, DOMPurify: !!window.DOMPurify, qrcode: typeof window.qrcode === 'function', tema: !!window.GuarialTema });
-    for (const [nome, ok] of [['docx.js', !!window.docx], ['Readability', !!window.Readability], ['DOMPurify', !!window.DOMPurify], ['qrcode', typeof window.qrcode === 'function'], ['tema.js', !!window.GuarialTema]]) {
+    log.debug('Bibliotecas', { docx: !!window.docx, Readability: !!window.Readability, DOMPurify: !!window.DOMPurify, qrcode: typeof window.qrcode === 'function', tema: !!window.GuarialTema, pdf: !!window.GuarialPdf, revisor: !!window.GuarialRevisor });
+    for (const [nome, ok] of [['docx.js', !!window.docx], ['Readability', !!window.Readability], ['DOMPurify', !!window.DOMPurify], ['qrcode', typeof window.qrcode === 'function'], ['tema.js', !!window.GuarialTema], ['pdf.js', !!window.GuarialPdf], ['revisor.js', !!window.GuarialRevisor]]) {
       if (!ok) { log.error(`Biblioteca ${nome} não carregou`); aviso(`Falha ao carregar ${nome}. Recarregue a página.`, 'erro', 10000); }
     }
 
@@ -1877,6 +1955,17 @@
       editor.innerHTML = '<p><br></p>';
     }
 
+    // Formato do arquivo (.docx / .pdf / os dois)
+    const formatoSalvo = lsGet(LS.formatoArquivo, 'docx');
+    const radio = document.querySelector(`input[name="formatoArquivo"][value="${FORMATOS_ARQUIVO[formatoSalvo] ? formatoSalvo : 'docx'}"]`);
+    if (radio) radio.checked = true;
+    atualizarBotoesFormato();
+
+    // Revisor ortográfico (liga sozinho se estava ligado da última vez)
+    if (window.GuarialRevisor) {
+      try { revisor = window.GuarialRevisor.iniciar({ editor, log, aviso, lsGet, lsSet }); } catch (e) { log.error('Revisor não iniciou', e.message); }
+    }
+
     const cfg = Config.ler();
     if (cfg.emailPadrao) $('campoEmail').value = cfg.emailPadrao;
     log.debug('Configuração carregada', { backend: cfg.url ? 'configurado' : 'não configurado', temChave: !!cfg.chave });
@@ -1897,5 +1986,5 @@
   })();
 
   // Exposto só para testes/depuração no console: Guarial.extrairParagrafosDoHtml(html, url) etc.
-  window.Guarial = { VERSAO, getAnalise: () => analise, renderizarAnalise, definirFormatoDoc, aplicarNoTrecho, extrairParagrafosDoHtml, extrairArtigoDoHtml, htmlDoArtigo, lerParagrafos, gerarDocx, sanitizarTitulo, log: Log };
+  window.Guarial = { VERSAO, getAnalise: () => analise, renderizarAnalise, definirFormatoDoc, aplicarNoTrecho, extrairParagrafosDoHtml, extrairArtigoDoHtml, htmlDoArtigo, lerParagrafos, gerarDocx, gerarPdf, gerarArquivos, sanitizarTitulo, revisor: () => revisor, log: Log };
 })();

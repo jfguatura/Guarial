@@ -403,3 +403,34 @@ body.com-painel .avisos { right: auto; left: 1rem; }
   .topo .btn { padding: .4rem .55rem; }
   .avisos { top: calc(var(--altura-topo, 3.6rem) + .5rem); bottom: auto; left: .6rem; right: .6rem; max-width: none; }
 }
+
+/* ---------- Revisor ortográfico ---------- */
+::highlight(guarial-ortografia) { text-decoration: underline wavy #d93025; text-decoration-thickness: 1.5px; text-underline-offset: 3px; text-decoration-skip-ink: none; }
+::highlight(guarial-ortografia-atual) { background-color: rgba(217, 48, 37, .18); }
+.btn-ferr.ativo#btnRevisor { font-weight: 600; }
+.barra-revisor { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .8rem; margin: -.2rem 0 .6rem; padding: .45rem .7rem; border: 1px solid var(--borda); border-radius: 8px; background: var(--barra); font-size: .88rem; }
+.barra-revisor[hidden] { display: none !important; }
+.estado-revisor { flex: 1 1 14rem; min-width: 0; }
+.nav-revisor { display: inline-flex; gap: .25rem; }
+.pop-revisor {
+  position: fixed; left: var(--x, 0); top: var(--y, 0); z-index: 60; width: min(330px, calc(100vw - 16px));
+  background: var(--cartao); color: var(--texto); border: 1px solid var(--borda); border-radius: 10px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .25); padding: .6rem .7rem .7rem; font-size: .9rem;
+}
+.pop-revisor[hidden] { display: none !important; }
+.pop-topo { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .45rem; }
+.pop-topo strong { color: #d93025; overflow-wrap: anywhere; }
+.btn-x { border: none; background: none; color: var(--mudo); cursor: pointer; font-size: 1rem; padding: .1rem .3rem; border-radius: 6px; }
+.btn-x:hover { background: var(--ferr-hover); }
+.pop-sugestoes { display: flex; flex-wrap: wrap; gap: .3rem; margin-bottom: .5rem; }
+.pop-sugestoes .sugestao { padding: .3rem .6rem; font-weight: 600; }
+.pop-acoes { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .45rem; padding-top: .5rem; border-top: 1px solid var(--borda); }
+.btn-mini { padding: .25rem .55rem; font-size: .82rem; }
+.lista-pessoal { list-style: none; padding: 0; margin: .8rem 0 0; max-height: 50vh; overflow-y: auto; }
+.lista-pessoal li { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .3rem .2rem; border-bottom: 1px solid var(--borda); }
+
+/* ---------- Formato do arquivo ---------- */
+.formatos { display: flex; flex-wrap: wrap; gap: .3rem; margin: 0 0 .6rem; }
+.formatos label { display: inline-flex; align-items: center; gap: .3rem; padding: .3rem .65rem; border: 1px solid var(--borda); border-radius: 999px; cursor: pointer; font-size: .88rem; background: var(--campo); }
+.formatos label:has(input:checked) { border-color: var(--azul-claro); background: var(--ferr-ativo); font-weight: 600; }
+.formatos input { margin: 0; accent-color: var(--azul-claro); }

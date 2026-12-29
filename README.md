@@ -21,10 +21,15 @@ Formatação de texto em Arial 16, direto no navegador. Não precisa "acordar" s
    - **Fonte e tamanho do documento** (padrão Arial 16; ↺ volta ao padrão);
    - **Fonte e tamanho do trecho selecionado**, que valem sobre o padrão do documento;
    - negrito, itálico, sublinhado, desfazer/refazer;
-   - *Unir linhas quebradas* (texto copiado de PDF, inclusive palavras hifenizadas), *Remover vazios* e *Localizar e substituir*.
+   - *Unir linhas quebradas* (texto copiado de PDF, inclusive palavras hifenizadas), *Remover vazios* e *Localizar e substituir*;
+   - **🔤 Revisor ortográfico** (pt-BR, pós-Acordo de 1990), com **dicionário local**: o texto não sai do aparelho.
+     - Sublinha os erros em vermelho; clique na palavra para ver sugestões, **Ignorar** ou **Adicionar ao dicionário** (as suas palavras ficam salvas no navegador, em *📖 Minhas palavras*).
+     - ◀ ▶ (ou F7 / Shift+F7) vão de um erro a outro; dá para trocar todas as ocorrências de uma vez; Ctrl+Z desfaz.
+     - Por padrão ignora siglas (PT, IBGE), e-mails, endereços de sites e nomes próprios no meio da frase.
+     - Usa o Hunspell com o dicionário VERO do LibreOffice. Na primeira vez baixa cerca de 1,7 MB; depois fica no cache.
    
    O rascunho, com as fontes, fica salvo no navegador.
-4. **Exportar:** *Baixar .docx*, *Compartilhar…* (no celular, manda direto para Gmail, WhatsApp, Drive etc.) ou *Enviar por e-mail*.
+4. **Exportar:** escolha **.docx**, **.pdf** ou **.docx + .pdf** e clique em *Baixar* ou *Compartilhar…* (no celular, manda direto para Gmail, WhatsApp, Drive etc.). O **e-mail** vai sempre com os dois anexos.
 5. **Cópia de segurança:** cada arquivo baixado, compartilhado ou enviado é guardado numa pasta do Google Drive do administrador, registrado numa planilha e listado num **resumo diário por e-mail**.
 6. **Tema claro/escuro:** 🌓/🌙/☀️ no topo (automático, escuro, claro).
 
@@ -35,14 +40,21 @@ O .docx sai como no app antigo e no bot:
 - negrito, itálico e sublinhado mantidos;
 - nome do arquivo: `Título - DDMMAAAA.docx` (editável), só com letras, números, espaço, hífen e sublinhado.
 
+O .pdf é gerado no navegador ([jsPDF](https://github.com/parallax/jsPDF)) com a mesma página do .docx, imitando o Word:
+- mesmas margens, espaçamento, título em negrito, sublinhados e número de página;
+- texto justificado como o do Word 2013 em diante, que também **encolhe** os espaços para caber mais uma palavra e quebra a linha depois de hífen ("sexta-" / "feira"); entre parágrafos vale o maior espaçamento, não a soma; controle de linhas órfãs e viúvas;
+- as fontes da Microsoft não podem ir dentro do PDF, então entram **fontes livres de mesma métrica** (as linhas quebram igual): Arial → Liberation Sans, Times New Roman → Liberation Serif, Courier New → Liberation Mono, Calibri → Carlito, Cambria → Caladea, Georgia → Gelasio. Verdana, Tahoma, Segoe UI e Garamond viram fontes **parecidas** (DejaVu Sans, DejaVu Sans Condensed, Open Sans, EB Garamond), e aí a quebra pode mudar um pouco;
+- símbolos que a fonte não tem (✔, setas) vêm de uma fonte de reserva; emojis ficam de fora (o log avisa);
+- texto selecionável e copiável. Nos testes, o PDF bateu linha a linha e página a página com o LibreOffice abrindo o mesmo .docx.
+
 ## Como funciona
 
 | Parte | Onde roda |
 |---|---|
-| Editor, extração (Readability), análise, geração do .docx ([docx.js](https://github.com/dolanmiu/docx)), QR codes | **No navegador** (GitHub Pages, site estático) |
+| Editor, extração (Readability), análise, revisor ortográfico (Hunspell/WebAssembly), geração do .docx ([docx.js](https://github.com/dolanmiu/docx)) e do .pdf ([jsPDF](https://github.com/parallax/jsPDF)), QR codes | **No navegador** (GitHub Pages, site estático) |
 | Buscar o HTML de outro site, enviar e-mail, backup no Drive, pedidos de acesso, administração | **Google Apps Script** (`backend/Code.gs`), na conta Google do administrador |
 
-As bibliotecas estão copiadas em `assets/vendor/` (sem CDN). Versões em `assets/vendor/VERSOES.txt`.
+As bibliotecas estão copiadas em `assets/vendor/` (sem CDN). Versões em `assets/vendor/VERSOES.txt`. O dicionário fica em `assets/dicionario/` e as fontes do PDF em `assets/fontes/` (créditos e licenças em `LICENCAS.txt`). O jsPDF, as fontes e o dicionário só são baixados quando usados.
 
 ## Publicar a página (GitHub Pages)
 
@@ -65,6 +77,15 @@ As bibliotecas estão copiadas em `assets/vendor/` (sem CDN). Versões em `asset
    - *Quem pode acessar:* **Qualquer pessoa**;
    - copie a URL (termina em `/exec`).
 6. No Guarial: **⚙️ Configurações → 🔌 Conexão**, cole a URL e a chave, **Testar conexão** → **Salvar**.
+
+### Atualizar de uma versão anterior (3.0 → 3.1)
+
+A v3.1 anexa o .pdf no e-mail e guarda o .pdf no backup. Basta trocar o código: não há permissão nova.
+
+1. No editor do Apps Script, substitua todo o código pelo novo `backend/Code.gs` e salve.
+2. **Implantar → Gerenciar implantações → ✏️ Editar → Versão: Nova versão → Implantar.** A URL continua a mesma.
+
+Enquanto o backend não for atualizado, tudo continua funcionando, mas o e-mail sai só com o .docx (a página avisa).
 
 ### Atualizar de uma versão anterior (2.x → 3.0)
 
@@ -102,12 +123,12 @@ Não fotografe nem compartilhe esse QR. Para outras pessoas, use o **convite**.
 
 ## Segurança
 
-- **Formatação local:** o texto é formatado e o .docx é gerado **no navegador**. Para o backend vão só a URL a extrair e os arquivos exportados (para o e-mail e para o backup).
+- **Formatação local:** o texto é formatado, revisado e o .docx/.pdf são gerados **no navegador**. O revisor ortográfico roda num *worker* com o dicionário do próprio site: o texto não é enviado a lugar nenhum. Para o backend vão só a URL a extrair e os arquivos exportados (para o e-mail e para o backup).
 - **Chaves:** a do administrador fica nas *Propriedades do script*. As das outras pessoas são guardadas só como **hash SHA-256**, então nem quem abre as propriedades vê a chave. Revogar invalida a chave na hora.
 - **Funções internas protegidas:** todas terminam com `_`. O Apps Script não permite chamá-las de fora; as poucas públicas fazem a própria verificação. A aprovação pelo link exige um token secreto, de uso único.
 - **Sem relé de spam:**
   - e-mail só para os destinos liberados (ou o próprio e-mail de quem envia);
-  - anexo só se for um .docx;
+  - anexo só se for um .docx ou um .pdf de verdade (a assinatura dos bytes é conferida), no máximo 3 por chamada;
   - limite de chamadas por minuto e de pedidos de acesso por hora;
   - bloqueio de 15 minutos após 10 chaves erradas.
 - **Páginas extraídas não executam código:** o HTML é lido num documento inerte, e o painel de análise mostra o texto da página como texto, nunca como HTML. O rascunho passa pelo DOMPurify, e a página tem Content-Security-Policy restritiva (sem estilo nem script inline).
@@ -119,6 +140,8 @@ Não fotografe nem compartilhe esse QR. Para outras pessoas, use o **convite**.
 - **Cota de e-mail:** cerca de 100 destinatários/dia (conta Google gratuita), somando envios, avisos de acesso e o resumo diário.
 - **Prévia das fontes:** depende de a fonte estar instalada no aparelho. No .docx, o nome da fonte é gravado do mesmo jeito.
 - **Localizar e substituir:** não encontra um termo cuja formatação muda no meio da palavra.
+- **PDF:** com fontes "parecidas" (Verdana, Tahoma, Segoe UI, Garamond) as quebras de linha podem diferir das do Word. Emojis não entram no PDF.
+- **Revisor:** é só ortográfico (não pega concordância nem crase). O sublinhado usa a API de destaques do navegador (Chrome/Edge 105+, Safari 17.2+, Firefox 140+); em navegadores mais antigos, use ◀ ▶ para ir de um erro a outro.
 
 ## Depuração
 
