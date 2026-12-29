@@ -10,3 +10,18 @@ Para atualizar: npm i docx @mozilla/readability dompurify esbuild
   npx esbuild node_modules/@mozilla/readability/Readability.js --minify --outfile=Readability.min.js
   cp node_modules/dompurify/dist/purify.min.js .
   npm i qrcode-generator && npx esbuild node_modules/qrcode-generator/dist/qrcode.js --minify --outfile=qrcode.min.js
+
+Desde a v3.1 (PDF e revisor ortográfico):
+- jsPDF 4.2.1           (https://github.com/parallax/jsPDF)          licença MIT  -> jspdf.umd.min.js (carregado só ao gerar o 1º PDF)
+- hunspell-asm 4.0.2    (https://github.com/kwonoj/hunspell-asm)     licença MIT  -> hunspell.min.js (Hunspell em WebAssembly, roda no worker do revisor)
+    inclui emscripten-wasm-loader 3.0.3 e nanoid 2.1.11 (MIT)
+- dictionary-pt 4.0.0   (https://github.com/wooorm/dictionaries)     licença LGPL-3.0 ou MPL-2.0 -> ../dicionario/pt_BR.aff + pt_BR.dic
+    dicionário pt-BR do projeto VERO (LibreOffice), Acordo Ortográfico de 1990; créditos em ../dicionario/LICENCA.txt
+- Fontes do PDF: ../fontes/*.ttf (recortes renomeados de fontes livres; créditos e licenças em ../fontes/LICENCAS.txt)
+
+Para atualizar:
+  npm i jspdf hunspell-asm dictionary-pt esbuild
+  cp node_modules/jspdf/dist/jspdf.umd.min.js .
+  npx esbuild ../../ferramentas/hunspell-entrada.js --bundle --minify --platform=browser --main-fields=browser,main --format=iife --outfile=hunspell.min.js
+  cp node_modules/dictionary-pt/index.aff ../dicionario/pt_BR.aff && cp node_modules/dictionary-pt/index.dic ../dicionario/pt_BR.dic
+  python3 ../../ferramentas/montar_fontes.py ../fontes

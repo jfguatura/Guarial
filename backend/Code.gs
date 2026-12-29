@@ -1,9 +1,9 @@
 /**
- * Guarial — backend no Google Apps Script (v3).
+ * Guarial — backend no Google Apps Script (v3.1).
  *
- * O que ele faz (a formatação e o .docx continuam 100% no navegador):
+ * O que ele faz (a formatação, o .docx e o .pdf continuam 100% no navegador):
  *   - "extrair": baixa o HTML de uma URL (o navegador bloqueia por CORS);
- *   - "email": envia o .docx como anexo, a partir da conta Google do administrador;
+ *   - "email": envia o .docx e o .pdf como anexos, a partir da conta Google do administrador;
  *   - "backup": guarda uma cópia de cada arquivo baixado/compartilhado/enviado numa pasta do Drive,
  *     registra numa planilha e manda um resumo diário por e-mail;
  *   - acesso de outras pessoas: pedido pela página → e-mail ao administrador com "Aprovar/Recusar" →
@@ -26,7 +26,7 @@
  * gatilhos) e publique em Gerenciar implantações → Editar → Nova versão (a URL continua a mesma).
  */
 
-const VERSAO_BACKEND = '3.0.0';
+const VERSAO_BACKEND = '3.1.0';
 const FUSO = 'America/Sao_Paulo';
 const LIMITE_CHAMADAS_POR_MINUTO = 40;
 const LIMITE_FALHAS_CHAVE = 10;            // em 15 minutos → bloqueia por 15 minutos
@@ -34,8 +34,11 @@ const LIMITE_PEDIDOS_POR_HORA = 5;
 const MAX_PEDIDOS_PENDENTES = 20;
 const MAX_DESTINATARIOS = 50;
 const TAMANHO_MAX_PAGINA = 15 * 1024 * 1024;
-const TAMANHO_MAX_ANEXO = 10 * 1024 * 1024;
+const TAMANHO_MAX_ANEXO = 10 * 1024 * 1024;        // por arquivo
+const TAMANHO_MAX_ANEXOS = 20 * 1024 * 1024;       // soma dos arquivos de uma chamada
+const MAX_ANEXOS = 3;
 const MIME_DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const MIME_PDF = 'application/pdf';
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0';
 const RE_EMAIL = /^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/;
 
@@ -251,8 +254,8 @@ function acaoEmail_(corpo, quem) {
       ? 'Destino não liberado. Inclua "' + para + '" em ⚙️ Configurações → Administração → Destinatários.'
       : 'Destino não liberado. Você pode enviar para ' + quem.email + ' ou para os destinos que o administrador liberar.');
   }
-  const arq = lerAnexo_(corpo);
-  const assunto = String(corpo.assunto || arq.nome).replace(/[\r\n]+/g, ' ').slice(0, 200);
+  const arqs = lerAnexos_(corpo);
+  const assunto = String(corpo.assunto || arqs[0].nome).replace(/[\r\n]+/g, ' ').slice(0, 200);
   const origem = urlSegura_(corpo.origem);
   const quota = MailApp.getRemainingDailyQuota();
   if (quota < 1) throw erroUsuario_('Cota diária de e-mails do Google esgotada. Tente amanhã.');
@@ -260,21 +263,22 @@ function acaoEmail_(corpo, quem) {
   MailApp.sendEmail({
     to: para,
     subject: '[Guarial] ' + assunto,
-    body: 'Segue em anexo o documento formatado gerado pelo Guarial.\n\nArquivo: ' + arq.nome + '\n' +
+    body: 'Segue em anexo o documento formatado gerado pelo Guarial.\n\n' + (arqs.length > 1 ? 'Arquivos: ' : 'Arquivo: ') +
+      arqs.map(function (a) { return a.nome; }).join(' · ') + '\n' +
       (origem ? 'Fonte: ' + origem + '\n' : '') + (quem.papel === 'usuario' ? 'Enviado por: ' + quem.nome + ' <' + quem.email + '>\n' : ''),
     name: 'Guarial',
-    attachments: [Utilities.newBlob(arq.bytes, MIME_DOCX, arq.nome)],
+    attachments: arqs.map(function (a) { return Utilities.newBlob(a.bytes, a.mime, a.nome); }),
   });
-  console.log('[Guarial] E-mail enviado para %s (%s bytes). Cota restante: %s', para, arq.bytes.length, quota - 1);
-  const backup = tentarBackup_({ tipo: 'e-mail', quem: quem, arq: arq, origem: origem, destino: para });
-  return { enviadoPara: para, cotaRestante: quota - 1, backup: backup };
+  console.log('[Guarial] E-mail enviado para %s com %s anexo(s) (%s bytes). Cota restante: %s', para, arqs.length, somaBytes_(arqs), quota - 1);
+  const backup = tentarBackup_({ tipo: 'e-mail', quem: quem, arqs: arqs, origem: origem, destino: para });
+  return { enviadoPara: para, anexos: arqs.length, cotaRestante: quota - 1, backup: backup };
 }
 
 function acaoBackup_(corpo, quem) {
   const tipo = ({ download: 'download', compartilhar: 'compartilhamento' })[String(corpo.tipo || '')] || 'download';
-  const arq = lerAnexo_(corpo);
-  const resultado = tentarBackup_({ tipo: tipo, quem: quem, arq: arq, origem: urlSegura_(corpo.origem), destino: '' });
-  return { backup: resultado };
+  const arqs = lerAnexos_(corpo);
+  const resultado = tentarBackup_({ tipo: tipo, quem: quem, arqs: arqs, origem: urlSegura_(corpo.origem), destino: '' });
+  return { backup: resultado, anexos: arqs.length };
 }
 
 // ================================================================
@@ -472,6 +476,7 @@ function tentarBackup_(info) {
   }
 }
 
+/** Salva cada arquivo (.docx e/ou .pdf) na pasta do mês e registra uma linha por arquivo na planilha. */
 function registrarBackup_(info) {
   const agora = new Date();
   const pasta = obterPastaBackup_();
@@ -479,15 +484,19 @@ function registrarBackup_(info) {
   const it = pasta.getFoldersByName(mes);
   const sub = it.hasNext() ? it.next() : pasta.createFolder(mes);
   const prefixo = Utilities.formatDate(agora, FUSO, "yyyy-MM-dd HH'h'mm");
-  const nome = (prefixo + ' - ' + info.quem.nome + ' - ' + info.arq.nome).replace(/[\\\/:*?"<>|]+/g, ' ').slice(0, 220);
-  const arquivo = sub.createFile(Utilities.newBlob(info.arq.bytes, MIME_DOCX, nome));
-  arquivo.setDescription('Guarial · ' + info.tipo + ' · ' + info.quem.nome + ' <' + (info.quem.email || '') + '>' + (info.origem ? ' · fonte: ' + info.origem : '') + (info.destino ? ' · para: ' + info.destino : ''));
-  obterPlanilha_().getSheets()[0].appendRow([
-    Utilities.formatDate(agora, FUSO, 'yyyy-MM-dd HH:mm:ss'), info.tipo, info.quem.nome, info.quem.email || '',
-    info.arq.nome, info.destino || '', info.origem || '', arquivo.getUrl(), agora.toISOString(),
-  ]);
-  console.log('[Guarial] Backup salvo: %s (%s bytes) em %s/%s', nome, info.arq.bytes.length, pasta.getName(), mes);
-  return { salvo: true, arquivo: nome, link: arquivo.getUrl() };
+  const planilha = obterPlanilha_().getSheets()[0];
+  const salvos = info.arqs.map(function (arq) {
+    const nome = (prefixo + ' - ' + info.quem.nome + ' - ' + arq.nome).replace(/[\\\/:*?"<>|]+/g, ' ').slice(-220);
+    const arquivo = sub.createFile(Utilities.newBlob(arq.bytes, arq.mime, nome));
+    arquivo.setDescription('Guarial · ' + info.tipo + ' · ' + info.quem.nome + ' <' + (info.quem.email || '') + '>' + (info.origem ? ' · fonte: ' + info.origem : '') + (info.destino ? ' · para: ' + info.destino : ''));
+    planilha.appendRow([
+      Utilities.formatDate(agora, FUSO, 'yyyy-MM-dd HH:mm:ss'), info.tipo, info.quem.nome, info.quem.email || '',
+      arq.nome, info.destino || '', info.origem || '', arquivo.getUrl(), agora.toISOString(),
+    ]);
+    console.log('[Guarial] Backup salvo: %s (%s bytes) em %s/%s', nome, arq.bytes.length, pasta.getName(), mes);
+    return { nome: nome, link: arquivo.getUrl() };
+  });
+  return { salvo: true, arquivo: salvos.map(function (x) { return x.nome; }).join(' + '), link: salvos[0].link, arquivos: salvos.length };
 }
 
 function obterPastaBackup_() {
@@ -571,15 +580,34 @@ function enviarResumo_(forcar) {
 // SEGURANÇA E AUXILIARES
 // ================================================================
 
-function lerAnexo_(corpo) {
-  const nome = limparNomeArquivo_(corpo.nomeArquivo);
-  const bytes = Utilities.base64Decode(String(corpo.base64 || ''));
+/**
+ * Lê os anexos da chamada: o principal nos campos nomeArquivo/base64 (compatível com o site antigo) e os
+ * demais em anexosExtras [{ nomeArquivo, base64 }]. Só aceita .docx e .pdf, conferindo a assinatura dos bytes.
+ */
+function lerAnexos_(corpo) {
+  const extras = Array.isArray(corpo.anexosExtras) ? corpo.anexosExtras : [];
+  if (extras.length > MAX_ANEXOS - 1) throw erroUsuario_('Anexos demais.');
+  const arqs = [lerAnexo_(corpo)].concat(extras.map(function (x) { return lerAnexo_(x || {}); }));
+  if (somaBytes_(arqs) > TAMANHO_MAX_ANEXOS) throw erroUsuario_('Os anexos somam mais que o limite.');
+  return arqs;
+}
+
+function lerAnexo_(dados) {
+  const nome = limparNomeArquivo_(dados.nomeArquivo);
+  const bytes = Utilities.base64Decode(String(dados.base64 || ''));
   if (!bytes.length) throw erroUsuario_('Anexo vazio.');
   if (bytes.length > TAMANHO_MAX_ANEXO) throw erroUsuario_('Anexo grande demais.');
+  if (/\.pdf$/i.test(nome)) {
+    // PDF começa com "%PDF-"
+    if (bytes[0] !== 0x25 || bytes[1] !== 0x50 || bytes[2] !== 0x44 || bytes[3] !== 0x46) throw erroUsuario_('O anexo não parece ser um .pdf válido.');
+    return { nome: nome, bytes: bytes, mime: MIME_PDF };
+  }
   // Um .docx é um ZIP: confere a assinatura "PK"
   if (bytes[0] !== 0x50 || bytes[1] !== 0x4B) throw erroUsuario_('O anexo não parece ser um .docx válido.');
-  return { nome: nome, bytes: bytes };
+  return { nome: nome, bytes: bytes, mime: MIME_DOCX };
 }
+
+function somaBytes_(arqs) { return arqs.reduce(function (s, a) { return s + a.bytes.length; }, 0); }
 
 /** Comparação em tempo constante (não revela quantos caracteres batem). */
 function compararSeguro_(a, b) {
@@ -640,7 +668,7 @@ function urlServico_() {
 
 function limparNomeArquivo_(nome) {
   let n = String(nome || 'Documento.docx').replace(/[\x00-\x1f\\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim();
-  if (!/\.docx$/i.test(n)) n += '.docx';
+  if (!/\.(docx|pdf)$/i.test(n)) n += '.docx';
   return n.slice(-150);
 }
 

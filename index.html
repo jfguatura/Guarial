@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+        content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#1f3a5f">
   <title>Guarial · Formatar Arial 16</title>
@@ -18,7 +18,7 @@
       <span class="marca-icone" aria-hidden="true">📝</span>
       <div>
         <h1>Guarial</h1>
-        <p class="sub">Formatar em Arial 16 · A4 · justificado</p>
+        <p class="sub">Formatar em Arial 16 · A4 · justificado · .docx e .pdf</p>
       </div>
     </div>
     <div class="topo-acoes">
@@ -77,6 +77,19 @@
           <button type="button" class="btn-ferr" id="btnRemoverVazios" title="Remove parágrafos sem texto">Remover vazios</button>
           <button type="button" class="btn-ferr" id="btnLocalizar" title="Localizar e substituir (Ctrl+H)" aria-expanded="false" aria-controls="painelLocalizar">🔎 Localizar</button>
         </div>
+        <div class="grupo">
+          <button type="button" class="btn-ferr" id="btnRevisor" aria-pressed="false" aria-controls="barraRevisor" title="Revisor ortográfico pt-BR com dicionário local (o texto não sai do aparelho). F7: próximo erro">🔤 Revisor</button>
+        </div>
+      </div>
+
+      <div id="barraRevisor" class="barra-revisor" hidden>
+        <span id="estadoRevisor" class="estado-revisor" aria-live="polite"></span>
+        <span class="nav-revisor">
+          <button type="button" class="btn-ferr" id="btnErroAnterior" title="Erro anterior (Shift+F7)" disabled>◀</button>
+          <button type="button" class="btn-ferr" id="btnErroProximo" title="Próximo erro (F7)" disabled>▶</button>
+        </span>
+        <label class="check" title="Palavras com inicial maiúscula no meio da frase (nomes de pessoas, lugares, empresas) não são verificadas"><input type="checkbox" id="chkIgnorarNomes" checked> Ignorar nomes próprios</label>
+        <button type="button" class="btn-ferr" id="btnDicionarioPessoal" title="Palavras que você adicionou ao dicionário">📖 Minhas palavras (<span id="contadorPessoal">0</span>)</button>
       </div>
 
       <div id="painelLocalizar" class="painel-localizar" hidden>
@@ -106,7 +119,7 @@
       <div class="campo">
         <label for="campoNomeArquivo">Nome do arquivo</label>
         <div class="linha">
-          <input type="text" id="campoNomeArquivo" placeholder="Título - DDMMAAAA.docx">
+          <input type="text" id="campoNomeArquivo" placeholder="Título - DDMMAAAA (a extensão entra sozinha)">
           <button type="button" id="btnNomeAuto" class="btn btn-claro" title="Voltar ao nome automático (título + data)">↺ Automático</button>
         </div>
       </div>
@@ -114,6 +127,11 @@
       <div class="exportar">
         <div class="bloco-exportar">
           <h3>Arquivo</h3>
+          <div class="formatos" role="radiogroup" aria-label="Formato do arquivo">
+            <label><input type="radio" name="formatoArquivo" value="docx" checked> .docx</label>
+            <label><input type="radio" name="formatoArquivo" value="pdf"> .pdf</label>
+            <label><input type="radio" name="formatoArquivo" value="ambos"> .docx + .pdf</label>
+          </div>
           <div class="linha">
             <button type="button" id="btnBaixar" class="btn btn-primario">⬇️ Baixar .docx</button>
             <button type="button" id="btnCompartilhar" class="btn btn-claro" hidden>📤 Compartilhar…</button>
@@ -127,6 +145,7 @@
             <input type="email" id="campoEmail" name="email" placeholder="destinatario@exemplo.com">
             <button type="submit" id="btnEmail" class="btn btn-primario">✉️ Enviar</button>
           </form>
+          <p class="dica">Vai com dois anexos: o .docx e o .pdf.</p>
           <p class="dica" id="dicaEmail">O envio usa o seu backend no Google Apps Script (veja ⚙️ Configurações).</p>
         </div>
       </div>
@@ -180,8 +199,8 @@
   </aside>
 
   <footer class="rodape">
-    <p>O texto é formatado e o .docx é gerado <strong>no seu navegador</strong>. Para o backend do Guarial vão só a URL a extrair e os arquivos que você exporta (para o e-mail e para a cópia de segurança no Drive do administrador).</p>
-    <p class="mudo">Guarial <span id="versao"></span> · A4 · fonte e tamanho ajustáveis (padrão Arial 16) · justificado · espaçamento 12 pt · nº de página no rodapé</p>
+    <p>O texto é formatado, revisado e o .docx/.pdf são gerados <strong>no seu navegador</strong> (o revisor ortográfico usa um dicionário local: o texto não sai do aparelho). Para o backend do Guarial vão só a URL a extrair e os arquivos que você exporta (para o e-mail e para a cópia de segurança no Drive do administrador).</p>
+    <p class="mudo">Guarial <span id="versao"></span> · A4 · fonte e tamanho ajustáveis (padrão Arial 16) · justificado · espaçamento 12 pt · nº de página no rodapé · .docx e .pdf</p>
   </footer>
 
   <!-- CONFIGURAÇÕES -->
@@ -297,12 +316,37 @@
     </form>
   </dialog>
 
+  <!-- SUGESTÕES DO REVISOR -->
+  <div id="popRevisor" class="pop-revisor" role="dialog" aria-label="Sugestões de correção" hidden>
+    <div class="pop-topo"><strong id="popPalavra"></strong><button type="button" id="popFechar" class="btn-x" title="Fechar (Esc)" aria-label="Fechar">✕</button></div>
+    <div id="popSugestoes" class="pop-sugestoes"></div>
+    <label class="check" id="linhaTrocarTodas" hidden><input type="checkbox" id="chkTrocarTodas"> Trocar as <span id="contaRepeticoes">2</span> ocorrências</label>
+    <div class="pop-acoes">
+      <button type="button" id="popIgnorar" class="btn btn-claro btn-mini" title="Não marcar esta palavra até recarregar a página">Ignorar</button>
+      <button type="button" id="popAdicionar" class="btn btn-claro btn-mini" title="Guardar no seu dicionário pessoal (fica neste navegador)">➕ Adicionar ao dicionário</button>
+    </div>
+  </div>
+
+  <!-- DICIONÁRIO PESSOAL -->
+  <dialog id="dlgDicionario" aria-labelledby="tituloDicionario">
+    <div class="dialogo-cabecalho"><h2 id="tituloDicionario">📖 Minhas palavras</h2><button type="button" id="btnFecharDicionario" class="btn btn-claro">Fechar</button></div>
+    <p class="dica">Palavras que o revisor passa a aceitar (nomes, termos técnicos, estrangeirismos). Ficam salvas só neste navegador.</p>
+    <form id="formPalavraPessoal" class="linha" autocomplete="off">
+      <label for="campoPalavraPessoal" class="sr-only">Nova palavra</label>
+      <input type="text" id="campoPalavraPessoal" placeholder="Nova palavra" maxlength="60">
+      <button type="submit" class="btn btn-primario">Adicionar</button>
+    </form>
+    <ul id="listaPessoal" class="lista-pessoal"></ul>
+  </dialog>
+
   <div id="avisos" class="avisos" aria-live="polite"></div>
 
   <script src="assets/vendor/purify.min.js"></script>
   <script src="assets/vendor/Readability.min.js"></script>
   <script src="assets/vendor/docx.min.js"></script>
   <script src="assets/vendor/qrcode.min.js"></script>
+  <script src="assets/pdf.js"></script>
+  <script src="assets/revisor.js"></script>
   <script src="assets/guarial.js"></script>
 </body>
 </html>
